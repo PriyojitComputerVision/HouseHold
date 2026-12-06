@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date
+
 from pydantic import BaseModel, EmailStr, Field
 
 
@@ -9,6 +11,7 @@ class RegisterIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
     confirm_password: str = Field(min_length=1, max_length=128)
+    date_of_birth: date
 
 
 class LoginIn(BaseModel):
@@ -42,3 +45,4 @@ class ResetPasswordIn(BaseModel):
 class ProfileUpdateIn(BaseModel):
     full_name: str | None = Field(default=None, min_length=2, max_length=120)
     phone: str | None = Field(default=None, max_length=20)
+    date_of_birth: date | None = None

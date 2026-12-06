@@ -3,7 +3,7 @@
 import { api } from "../api.js";
 import { bars, line } from "../charts.js";
 import { initShell, run } from "../shell.js";
-import { $, busy, clear, confirmDialog, dialog, errorText, fmtDate, fmtDateTime, h, money, number, pct, pill, toast } from "../ui.js";
+import { $, bar, busy, clear, confirmDialog, dialog, errorText, fmtDate, fmtDateTime, h, money, number, pct, pill, toast } from "../ui.js";
 
 let me;
 let settings;
@@ -102,7 +102,8 @@ async function modelDetail(id) {
 
 async function load() {
   settings = await api.get("/ml/settings");
-  const [jobs, models, pubs] = await Promise.all([api.get("/ml/training"), api.get("/ml/models"), api.get("/ml/publications")]);
+  const [jobs, models, pubs, ready] = await Promise.all([api.get("/ml/training"), api.get("/ml/models"),
+    api.get("/ml/publications"), api.get("/ml/readiness")]);
   const running = jobs.some((j) => ["QUEUED", "RUNNING"].includes(j.status));
 
   const sw = (key, label, disabled) => {
@@ -124,10 +125,24 @@ async function load() {
     h("div", { class: "row" }, h("span", null, "Every"), interval, h("span", null, "days"),
       settings.last_scheduled_run_at ? h("span", { class: "muted" }, `· last ${fmtDateTime(settings.last_scheduled_run_at)}`) : null),
     h("div", { class: "row", style: { marginTop: "1rem" } },
-      h("button", { class: "btn primary", type: "button", disabled: !settings.training_enabled || !settings.can_train || running, onclick: (e) => busy(e.currentTarget, async () => {
+      h("button", { class: "btn primary", type: "button", disabled: !settings.training_enabled || !settings.can_train || running || !ready.ready, onclick: (e) => busy(e.currentTarget, async () => {
         try { await api.post("/ml/training"); toast("Training started. This page updates by itself.", "success"); load(); } catch (err) { toast(errorText(err), "error"); }
       }) }, running ? "Training in progress…" : "🧠 Train a new model"),
       !settings.training_enabled ? h("span", { class: "muted" }, "Training is switched off.") : !settings.can_train ? h("span", { class: "muted" }, "You need the ml.train permission.") : null),
+    // Training (manual or scheduled) only starts once there is enough real history.
+    h("div", { class: `alert ${ready.ready ? "success" : "info"}`, style: { marginTop: ".8rem" } },
+      ready.ready
+        ? `Enough data to train: ${ready.complete_months} complete months and ${ready.expenses} expenses.`
+        : h("div", null,
+          h("strong", null, "Not enough data to train yet. "),
+          `Training starts only with at least ${ready.needed_months} complete months and ${ready.needed_expenses} expenses `
+            + "(the current month is not counted). Until then forecasts use a simple average, which is fine.",
+          h("div", { style: { marginTop: ".5rem" } }, `Complete months: ${ready.complete_months} of ${ready.needed_months}`),
+          bar(Math.min(100, ready.complete_months / ready.needed_months * 100)),
+          h("div", { style: { marginTop: ".4rem" } }, `Expenses: ${ready.expenses} of ${ready.needed_expenses}`),
+          bar(Math.min(100, ready.expenses / ready.needed_expenses * 100)),
+          settings.scheduled_training_enabled ? h("div", { class: "muted", style: { marginTop: ".4rem" } },
+            "Scheduled training waits too: it checks again each day and starts once the data is there.") : null)),
     h("p", { class: "muted", style: { marginTop: ".6rem" } }, "New models are never used automatically: they are tested against a simple baseline on months they never saw, then an administrator decides."));
 
   clear($("#jobs"), jobs.length ? h("table", { class: "cards-sm" },

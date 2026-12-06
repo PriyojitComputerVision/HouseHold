@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base, JSONText, TimestampMixin, UTCDateTime
@@ -22,6 +22,8 @@ class User(Base, TimestampMixin):
     user_id: Mapped[str] = mapped_column(String(40), unique=True, nullable=False, index=True)  # login id
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)  # required for new accounts
+    relationship_label: Mapped[str | None] = mapped_column(String(40), nullable=True)  # e.g. "Father", set by admins
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     google_sub: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="PENDING", nullable=False, index=True)

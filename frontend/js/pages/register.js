@@ -16,6 +16,10 @@ async function init() {
     h("div", { class: "field" }, h("label", { for: "user_id" }, "Choose a User ID"),
       h("input", { id: "user_id", name: "user_id", type: "text", autocomplete: "username", required: true, maxlength: "40", autocapitalize: "none", spellcheck: "false" }),
       h("div", { class: "hint" }, "3–40 letters, numbers, dot, dash or underscore. You will sign in with this.")),
+    h("div", { class: "field" }, h("label", { for: "date_of_birth" }, "Date of birth"),
+      h("input", { id: "date_of_birth", name: "date_of_birth", type: "date", autocomplete: "bday", required: true,
+        max: new Date().toISOString().slice(0, 10), min: "1900-01-01" }),
+      h("div", { class: "hint" }, "Used for birthday reminders in the family and for age-based investment plans.")),
     h("div", { class: "field" }, h("label", { for: "email" }, "Email"),
       h("input", { id: "email", name: "email", type: "email", autocomplete: "email", required: true, maxlength: "254" })),
     h("div", { class: "field" }, h("label", null, "Password"), pw, h("div", { class: "hint" }, hint)),
@@ -27,9 +31,9 @@ async function init() {
     clear(msg);
     const body = {
       full_name: form.full_name.value.trim(), user_id: form.user_id.value.trim(), email: form.email.value.trim(),
-      password: pw.input.value, confirm_password: pw2.input.value,
+      password: pw.input.value, confirm_password: pw2.input.value, date_of_birth: form.date_of_birth.value,
     };
-    if (!body.full_name || !body.user_id || !body.email || !body.password) {
+    if (!body.full_name || !body.user_id || !body.email || !body.password || !body.date_of_birth) {
       clear(msg, h("div", { class: "alert error", role: "alert" }, "Please fill in every field."));
       return;
     }

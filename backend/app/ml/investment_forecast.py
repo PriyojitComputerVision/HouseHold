@@ -56,6 +56,10 @@ PRIOR_STRENGTH_MONTHS = 36          # how many months of data weigh as much as t
 ADMINISTERED = {"PPF", "EPF", "SSY", "LIC"}
 RATE_BAND = 0.01                    # ±1 percentage point for administered / bonus rates
 LIC_ASSUMED_RATE = 0.05             # when no rate and no expected maturity value is given
+# Typical rates (% a year) used when the person does not know the rate; always shown as an assumption
+# with a ±1 point band. PPF/EPF/SSY: current government rates; LIC: typical endowment bonus yield.
+TYPICAL_RATES = {"PPF": 7.1, "EPF": 8.25, "SSY": 8.2, "LIC": LIC_ASSUMED_RATE * 100, "FD": 7.0, "RD": 6.8,
+                 "BONDS": 7.5}
 FREQ_MONTHS = {"MONTHLY": 1, "QUARTERLY": 3, "HALF_YEARLY": 6, "YEARLY": 12}
 COMPOUND_PER_YEAR = {"MONTHLY": 12, "QUARTERLY": 4, "HALF_YEARLY": 2, "YEARLY": 1}
 
@@ -173,8 +177,14 @@ def current_value(h: Holding, today: date) -> tuple[float, str]:
         else:
             end = today
         value = sum(f * mf ** max(0.0, months_between(d, end)) for d, f in flows)
-        return max(0.0, value), f"calculated at {rate:.2f}% a year"
+        return max(0.0, value), f"calculated at {'an assumed ' if rate_assumed(h) else ''}{rate:.2f}% a year"
     return max(0.0, sum(f for _, f in flows)), "at cost (add a valuation to see the market value)"
+
+
+def rate_assumed(h: Holding) -> bool:
+    """No rate entered and no maturity amount to aim for: a typical rate for the type is assumed."""
+    return (h.type not in PRIORS and h.rate is None and h.type in TYPICAL_RATES
+            and not (h.expected_maturity_value and h.maturity_date))
 
 
 def effective_rate(h: Holding) -> float | None:
@@ -182,8 +192,8 @@ def effective_rate(h: Holding) -> float | None:
         return None
     if h.rate is not None:
         return float(h.rate)
-    if h.type == "LIC" and not h.expected_maturity_value:
-        return LIC_ASSUMED_RATE * 100
+    if rate_assumed(h):
+        return TYPICAL_RATES[h.type]
     return None
 
 
@@ -315,13 +325,19 @@ def plan_for(h: Holding, today: date) -> Plan:
     if rate is None:
         return Plan("fixed", "Kept at current value", "No rate given — add an interest rate to see growth.", 0.0)
     g = math.log(monthly_factor(rate, h.compounding))
+    if rate_assumed(h):
+        lo = math.log(monthly_factor(max(0.0, rate - RATE_BAND * 100), h.compounding))
+        hi = math.log(monthly_factor(rate + RATE_BAND * 100, h.compounding))
+        return Plan("fixed", "Compound interest at an assumed typical rate",
+                    f"No rate was entered, so a typical {rate:.2f}% a year is assumed with a ±1 point band. "
+                    "Edit the investment and add the real rate (from the passbook or policy) for a sharper estimate.",
+                    g, rate_lo=lo, rate_hi=hi, details={"assumed_rate_pct": rate})
     if h.type in ADMINISTERED:
         lo = math.log(monthly_factor(max(0.0, rate - RATE_BAND * 100), h.compounding))
         hi = math.log(monthly_factor(rate + RATE_BAND * 100, h.compounding))
-        assumed = h.type == "LIC" and h.rate is None
         return Plan("fixed", "Compound interest with a rate band",
-                    (f"Assumed {rate:.1f}% a year (LIC bonus rates vary) " if assumed else f"{rate:.2f}% a year ")
-                    + "with a ±1 point band because this rate can be revised.", g, rate_lo=lo, rate_hi=hi)
+                    f"{rate:.2f}% a year with a ±1 point band because this rate can be revised.",
+                    g, rate_lo=lo, rate_hi=hi)
     return Plan("fixed", "Compound interest (contracted rate)",
                 f"{rate:.2f}% a year, compounded {h.compounding.lower().replace('_', '-')}. Contracted, so a single path "
                 "(ignores default risk).", g)
@@ -372,7 +388,7 @@ def _bands(paths: np.ndarray, months: int, today: date, years: int) -> list[dict
 
 # ---------------------------------------------------------------- portfolio
 def forecast_portfolio(holdings: list[Holding], today: date, years: int = 10, correlation: float = 0.6) -> dict:
-    years = max(1, min(30, years))
+    years = max(1, min(60, years))  # up to 60 years (projection until a chosen age)
     months = years * 12
     rng = np.random.default_rng(SEED)
     common = rng.standard_normal((PATHS, months))     # shared market shock

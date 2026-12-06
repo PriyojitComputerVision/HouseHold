@@ -173,7 +173,8 @@ class Harness:
         r = admin.post("/api/v1/users/create", json={"user_id": user_id, "full_name": user_id.title() + " User",
                                                      "email": email or f"{user_id}@example.com",
                                                      "temporary_password": "Temp!Passw0rd1", "role": role,
-                                                     "status": "ACTIVE", "household_id": household_id})
+                                                     "status": "ACTIVE", "household_id": household_id,
+                                                     "date_of_birth": "1985-03-20"})
         assert r.status_code == 201, r.text
         self.set_password(user_id)
         b = self.browser()

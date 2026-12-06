@@ -159,3 +159,67 @@ def test_investment_record_level_abac(client):
     assert outsider.get("/api/v1/investments").json() == []
     # Admins are notified when an investment is added.
     assert any(n["type"] == "investment.added" for n in admin.get("/api/v1/notifications").json()["items"])
+
+
+def test_unknown_rate_uses_typical_rate_as_labelled_assumption():
+    t = today()
+    lic = fc.Holding(id=1, name="LIC", type="LIC", start_date=t - timedelta(days=400),
+                     flows=[(t - timedelta(days=400), "CONTRIBUTION", 20000.0)])
+    ppf = fc.Holding(id=2, name="PPF", type="PPF", start_date=t - timedelta(days=400),
+                     flows=[(t - timedelta(days=400), "CONTRIBUTION", 50000.0)])
+    for h, rate in ((lic, 5.0), (ppf, 7.1)):
+        assert fc.rate_assumed(h) and fc.effective_rate(h) == rate
+        plan = fc.plan_for(h, t)
+        assert "assumed" in plan.method.lower() and plan.rate_lo < plan.g_m < plan.rate_hi
+        assert "assumed" in fc.current_value(h, t)[1]
+    # A known rate or a maturity amount means nothing is assumed.
+    assert not fc.rate_assumed(fc.Holding(id=3, name="FD", type="FD", start_date=t, rate=7.5))
+    assert not fc.rate_assumed(fc.Holding(id=4, name="LIC", type="LIC", start_date=t, maturity_date=t + timedelta(days=3650),
+                                          expected_maturity_value=500000.0))
+
+
+def test_past_payments_without_typing_each_one(client):
+    from app.services.investment_service import past_schedule
+
+    admin = client.super_admin()
+    t = today()
+    start = fc.add_months(t, -12)
+    assert len(past_schedule(start, "MONTHLY", t, None)) == 13
+    assert len(past_schedule(start, "QUARTERLY", t, None)) == 5
+    assert len(past_schedule(start, "YEARLY", t, None)) == 2
+    base = {"type": "MUTUAL_FUND", "start_date": start.isoformat(), "contribution_amount": "5000",
+            "contribution_frequency": "MONTHLY"}
+    # 1) Total so far, spread over the 13 monthly payment dates; the sum is exact.
+    r = admin.post("/api/v1/investments", json={**base, "name": "SIP A", "invested_so_far": "64999.99"})
+    assert r.status_code == 201, r.text
+    s = r.json()["summary"]
+    assert s["contributed"] == 64999.99
+    # 2) Regular payment filled in for every past due date.
+    r = admin.post("/api/v1/investments", json={**base, "name": "SIP B", "paid_regularly_since_start": True})
+    assert r.status_code == 201 and r.json()["summary"]["contributed"] == 65000.0
+    # 3) Yearly LIC premium, rate unknown: still works, with the assumption explained.
+    r = admin.post("/api/v1/investments", json={"name": "LIC Jeevan", "type": "LIC", "start_date": fc.add_months(t, -36).isoformat(),
+                                                "contribution_amount": "24000", "contribution_frequency": "YEARLY",
+                                                "paid_regularly_since_start": True})
+    assert r.status_code == 201 and r.json()["summary"]["contributed"] == 96000.0
+    # Both a total and regular payments would double count.
+    r = admin.post("/api/v1/investments", json={**base, "name": "Bad", "invested_so_far": "1000",
+                                                "paid_regularly_since_start": True})
+    assert r.status_code == 422
+    r = admin.post("/api/v1/investments", json={"name": "Bad2", "type": "PPF", "start_date": start.isoformat(),
+                                                "paid_regularly_since_start": True})
+    assert r.status_code == 422
+
+
+def test_forecast_until_age_needs_date_of_birth(client):
+    admin = client.super_admin()
+    t = today()
+    admin.post("/api/v1/investments", json={"name": "PPF", "type": "PPF", "start_date": t.isoformat(), "opening_amount": "100000"})
+    r = admin.get("/api/v1/investments/forecast", params={"until_age": 60})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "DATE_OF_BIRTH_MISSING"
+    dob = date(t.year - 35, 1, 1) if (t.month, t.day) != (1, 1) else date(t.year - 35, 1, 2)
+    admin.patch("/api/v1/auth/me", json={"date_of_birth": dob.isoformat()})
+    f = admin.get("/api/v1/investments/forecast", params={"until_age": 60}).json()
+    assert f["age"]["until_age"] == 60 and f["age"]["current_age"] in (34, 35)
+    assert f["years"] == f["age"]["years"] and 24 <= f["years"] <= 26
+    assert admin.get("/api/v1/investments/forecast", params={"until_age": 20}).status_code == 422

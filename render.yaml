@@ -36,6 +36,8 @@ services:
         value: housecost
       - key: WORKER_ENABLED
         value: "true"
+      - key: GOOGLE_SERVICE_ACCOUNT_FILE   # optional: upload the key as a Secret File with this name
+        value: /etc/secrets/google-service-account.json
       # ---- secrets: copy the values from your local .env ----
       - key: DATABASE_URL
         sync: false

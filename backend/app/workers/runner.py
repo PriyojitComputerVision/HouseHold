@@ -75,6 +75,13 @@ async def generate_recurring() -> int:
         return await generate_due(db)
 
 
+async def birthday_reminders() -> int:
+    from app.services import birthday_service
+
+    async with SessionLocal() as db:
+        return await birthday_service.send_reminders(db)
+
+
 async def schedule_training() -> int:
     """Queue scheduled training only if training AND scheduling are enabled."""
     created = 0
@@ -89,6 +96,12 @@ async def schedule_training() -> int:
                 MLTrainingJob.household_id == s.household_id,
                 MLTrainingJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING])))
             if busy:
+                continue
+            from app.services import ml_service
+
+            if not (await ml_service.readiness(db, s.household_id))["ready"]:
+                # Not enough data yet: check again in a day instead of training on too little history.
+                s.last_scheduled_run_at = utcnow() - timedelta(days=s.schedule_interval_days - 1)
                 continue
             db.add(MLTrainingJob(household_id=s.household_id, trigger="scheduled", status=JobStatus.QUEUED,
                                  stage="Queued (scheduled)", logs=[], created_at=utcnow()))
@@ -124,7 +137,8 @@ class Worker:
         now = utcnow()
         if self._last_hourly is None or now - self._last_hourly >= timedelta(hours=1):
             self._last_hourly = now
-            for name, fn in (("recurring", generate_recurring), ("schedule", schedule_training)):
+            for name, fn in (("recurring", generate_recurring), ("schedule", schedule_training),
+                             ("birthdays", birthday_reminders)):
                 try:
                     await fn()
                 except Exception:

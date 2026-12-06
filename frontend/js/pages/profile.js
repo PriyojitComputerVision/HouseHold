@@ -10,15 +10,24 @@ let me;
 function profileCard() {
   const name = h("input", { type: "text", value: me.full_name, maxlength: "120", id: "pname" });
   const phone = h("input", { type: "tel", value: me.phone || "", maxlength: "20", id: "pphone", autocomplete: "tel" });
+  const dob = h("input", { type: "date", value: me.date_of_birth || "", id: "pdob", autocomplete: "bday",
+    max: new Date().toISOString().slice(0, 10), min: "1900-01-01" });
   return h("div", { class: "card" }, h("h2", null, "About me"),
     h("dl", { class: "kv", style: { marginBottom: "1rem" } },
       h("dt", null, "User ID"), h("dd", null, me.user_id), h("dt", null, "Role"), h("dd", null, me.effective_role.replace("_", " ").toLowerCase()),
       h("dt", null, "Household"), h("dd", null, me.household_name || "—"), h("dt", null, "Last sign-in"), h("dd", null, fmtDateTime(me.last_login_at))),
     h("div", { class: "grid cols-2" },
       h("div", { class: "field" }, h("label", { for: "pname" }, "Full name"), name),
-      h("div", { class: "field" }, h("label", { for: "pphone" }, "Phone (optional)"), phone)),
+      h("div", { class: "field" }, h("label", { for: "pphone" }, "Phone (optional)"), phone),
+      h("div", { class: "field" }, h("label", { for: "pdob" }, "Date of birth"), dob,
+        h("div", { class: "hint" }, me.date_of_birth ? "Used for birthday reminders and age-based investment plans."
+          : "Please add it: the family gets a reminder 7 days before your birthday."))),
     h("button", { class: "btn primary", type: "button", onclick: (e) => busy(e.currentTarget, async () => {
-      try { me = await api.patch("/auth/me", { full_name: name.value.trim(), phone: phone.value.trim() || null }); toast("Saved.", "success"); }
+      try {
+        me = await api.patch("/auth/me", { full_name: name.value.trim(), phone: phone.value.trim() || null,
+          ...(dob.value ? { date_of_birth: dob.value } : {}) });
+        toast("Saved.", "success");
+      }
       catch (err) { toast(errorText(err), "error"); }
     }) }, "Save"));
 }

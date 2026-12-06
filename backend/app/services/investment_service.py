@@ -4,6 +4,7 @@ only the owner/creator or someone with investments.manage can change one."""
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -109,6 +110,48 @@ async def get_out(db: AsyncSession, ctx: AuthContext, inv_id: int) -> dict:
     return to_out(inv, ctx, names=await _names(db, ctx.household_id), detailed=True)
 
 
+MAX_FILLED_PAYMENTS = 1200
+
+
+def past_schedule(start: date, frequency: str, until: date, maturity: date | None) -> list[date]:
+    """Payment dates of a regular plan from the start date up to ``until`` (and not after maturity)."""
+    step = fc.FREQ_MONTHS.get(frequency)
+    if not step:
+        return []
+    out, k = [], 0
+    while len(out) < MAX_FILLED_PAYMENTS:
+        d = fc.add_months(start, k * step)
+        if d > until or (maturity and d > maturity):
+            break
+        out.append(d)
+        k += 1
+    return out
+
+
+def _history_entries(inv: Investment, *, opening: Decimal | None, invested_so_far: Decimal | None,
+                     paid_regularly: bool, user_id: int) -> list[InvestmentTransaction]:
+    """Past contributions without typing every payment: an opening lump sum, a total invested so far
+    (spread over the regular payment dates), or the regular payment filled in since the start date."""
+    def txn(d: date, amount: Decimal, note: str) -> InvestmentTransaction:
+        return InvestmentTransaction(investment_id=inv.id, household_id=inv.household_id, txn_date=d,
+                                     kind="CONTRIBUTION", amount=amount, notes=note, created_by_id=user_id)
+
+    out = []
+    if opening:
+        out.append(txn(inv.start_date, opening, "Opening amount"))
+    schedule = past_schedule(inv.start_date, inv.contribution_frequency, today(), inv.maturity_date)
+    if invested_so_far:
+        if not schedule:
+            return out + [txn(inv.start_date, invested_so_far, "Total invested so far")]
+        each = (invested_so_far / len(schedule)).quantize(Decimal("0.01"))
+        for i, d in enumerate(schedule):
+            amount = each if i < len(schedule) - 1 else invested_so_far - each * (len(schedule) - 1)
+            out.append(txn(d, amount, f"Estimated: total invested so far spread over {len(schedule)} payments"))
+    elif paid_regularly and inv.contribution_amount and schedule:
+        out += [txn(d, inv.contribution_amount, "Regular payment (filled in automatically)") for d in schedule]
+    return out
+
+
 async def create(db: AsyncSession, ctx: AuthContext, data: dict, ip: str = "") -> Investment:
     abac_service.authorize(ctx, Resource(type="investment", household_id=ctx.household_id), "create")
     _validate(data)
@@ -117,14 +160,19 @@ async def create(db: AsyncSession, ctx: AuthContext, data: dict, ip: str = "") -
     reference = data.pop("reference", None)
     opening = data.pop("opening_amount", None)
     current = data.pop("current_value", None)
+    invested_so_far = data.pop("invested_so_far", None)
+    paid_regularly = data.pop("paid_regularly_since_start", False)
+    if invested_so_far and (opening or paid_regularly):
+        raise ValidationFailed("Enter either the total invested so far, or the opening amount / regular payments, "
+                               "not both (the total already includes them).")
+    if paid_regularly and not (data.get("contribution_amount") and data.get("contribution_frequency") not in (None, "NONE")):
+        raise ValidationFailed("To fill in past payments automatically, enter the regular amount and how often it is paid.")
     inv = Investment(household_id=ctx.household_id, created_by_id=ctx.user.id, owner_id=owner_id, **data)
     inv.reference = reference
     db.add(inv)
     await db.flush()
-    if opening:
-        db.add(InvestmentTransaction(investment_id=inv.id, household_id=inv.household_id, txn_date=inv.start_date,
-                                     kind="CONTRIBUTION", amount=opening, notes="Opening amount",
-                                     created_by_id=ctx.user.id))
+    db.add_all(_history_entries(inv, opening=opening, invested_so_far=invested_so_far,
+                                paid_regularly=paid_regularly, user_id=ctx.user.id))
     if current is not None:
         db.add(InvestmentValuation(investment_id=inv.id, household_id=inv.household_id, as_of=today(),
                                    value=current, created_by_id=ctx.user.id))
@@ -132,7 +180,9 @@ async def create(db: AsyncSession, ctx: AuthContext, data: dict, ip: str = "") -
                       details={"type": inv.type, "name": inv.name}, ip=ip)
     await notification_service.notify_approvers(
         db, ctx.household_id, "investment.added", f"{ctx.user.full_name} added an investment: {inv.name}",
-        f"{INVESTMENT_LABELS[InvestmentType(inv.type)][0]}" + (f" · opening ₹{opening:,.2f}" if opening else ""),
+        f"{INVESTMENT_LABELS[InvestmentType(inv.type)][0]}"
+        + (f" · invested so far ₹{invested_so_far:,.2f}" if invested_so_far else "")
+        + (f" · opening ₹{opening:,.2f}" if opening else ""),
         link="/investments.html")
     await db.commit()
     await db.refresh(inv, ["transactions", "valuations"])
@@ -267,11 +317,32 @@ async def portfolio(db: AsyncSession, ctx: AuthContext) -> dict:
     }
 
 
-async def forecast(db: AsyncSession, ctx: AuthContext, years: int) -> dict:
+MAX_FORECAST_YEARS = 60
+
+
+async def forecast(db: AsyncSession, ctx: AuthContext, years: int | None, until_age: int | None = None) -> dict:
+    """Project ``years`` ahead, or until the signed-in person reaches ``until_age``."""
+    age_info = None
+    if until_age is not None:
+        dob = ctx.user.date_of_birth
+        if dob is None:
+            raise ValidationFailed("Add your date of birth in My profile to project until an age.",
+                                   code="DATE_OF_BIRTH_MISSING")
+        t = today()
+        age_now = t.year - dob.year - ((t.month, t.day) < (dob.month, dob.day))
+        if until_age <= age_now:
+            raise ValidationFailed(f"Choose an age above your current age ({age_now}).")
+        target = fc.add_months(dob, until_age * 12)
+        years = max(1, min(MAX_FORECAST_YEARS, math.ceil(fc.months_between(t, target) / 12)))
+        age_info = {"current_age": age_now, "until_age": until_age, "target_date": target.isoformat(),
+                    "years": years, "capped": fc.months_between(t, target) / 12 > MAX_FORECAST_YEARS}
     rows = await list_investments(db, ctx, include_closed=False)
-    return await fc.forecast_portfolio_async([to_holding(i) for i in rows], today(), years)
+    out = await fc.forecast_portfolio_async([to_holding(i) for i in rows], today(), years or 10)
+    out["age"] = age_info
+    return out
 
 
 def types_catalog() -> list[dict]:
     return [{"code": t.value, "label": INVESTMENT_LABELS[t][0], "icon": INVESTMENT_LABELS[t][1],
-             "kind": "fixed" if t in FIXED_RATE_TYPES else "market"} for t in InvestmentType]
+             "kind": "fixed" if t in FIXED_RATE_TYPES else "market",
+             "typical_rate": fc.TYPICAL_RATES.get(t.value)} for t in InvestmentType]

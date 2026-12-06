@@ -7,7 +7,7 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import crypto, security
 from app.core.config import get_settings
 from app.core.errors import AppError, Conflict, Forbidden, Unauthorized, ValidationFailed
-from app.core.timeutils import ensure_utc, utcnow
+from app.core.timeutils import ensure_utc, today, utcnow
 from app.models import LoginAttempt, PasswordReset, User, UserEmail, UserSession
 from app.models.enums import RoleCode, UserStatus
 from app.repositories import user_repository as users
@@ -60,6 +60,16 @@ def validate_full_name(name: str) -> str:
     return name
 
 
+def validate_date_of_birth(dob: date) -> date:
+    t = today()
+    if dob > t:
+        raise ValidationFailed("Date of birth cannot be in the future.", details=[{"field": "date_of_birth"}])
+    if dob.year < t.year - 120:
+        raise ValidationFailed("Please check the date of birth (more than 120 years ago).",
+                               details=[{"field": "date_of_birth"}])
+    return dob
+
+
 def validate_new_password(password: str, confirm: str | None, user_id: str | None) -> None:
     if confirm is not None and password != confirm:
         raise ValidationFailed("The passwords do not match.", details=[{"field": "confirm_password"}])
@@ -86,15 +96,16 @@ class LoginResult:
 
 # ------------------------------------------------------------------ registration
 async def register(db: AsyncSession, *, user_id: str, full_name: str, email: str, password: str,
-                   confirm_password: str, ip: str) -> User:
+                   confirm_password: str, date_of_birth: date, ip: str) -> User:
     uid = validate_user_id(user_id)
     name = validate_full_name(full_name)
+    dob = validate_date_of_birth(date_of_birth)
     if await users.by_login_id(db, uid):
         raise Conflict("This User ID is already taken. Please choose another.", code="USER_ID_TAKEN",
                        details=[{"field": "user_id"}])
     email_n = await _ensure_email_free(db, email)
     validate_new_password(password, confirm_password, uid)
-    user = User(user_id=uid, full_name=name, password_hash=await hash_password(password),
+    user = User(user_id=uid, full_name=name, password_hash=await hash_password(password), date_of_birth=dob,
                 status=UserStatus.PENDING, auth_provider="password", password_changed_at=utcnow())
     db.add(user)
     await db.flush()

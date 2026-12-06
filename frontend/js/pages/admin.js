@@ -18,6 +18,16 @@ const can = (p) => me.permissions.includes(p);
 const fail = (e) => toast(errorText(e), "error", 7000);
 
 // ------------------------------------------------------------------ users
+const today = () => new Date().toISOString().slice(0, 10);
+const dobInput = (value) => h("input", { type: "date", value: value || "", max: today(), min: "1900-01-01", "aria-label": "Date of birth" });
+const RELATIONSHIPS = ["Father", "Mother", "Wife", "Son", "Daughter"];
+const relInput = (value) => {
+  const sel = select("relationship", [["", "— Not set —"], ...RELATIONSHIPS.map((r) => [r, r])], value || "");
+  sel.setAttribute("aria-label", "Relationship");
+  return sel;
+};
+const birthdayText = (dob) => (dob ? new Date(`${dob}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : null);
+
 async function usersTab(box) {
   const [all, pending] = await Promise.all([api.get("/users"), api.get("/users/pending")]);
   const pendingBox = pending.length ? h("div", { class: "card", id: "pendingCard" }, h("h2", null, `Waiting for approval (${pending.length})`),
@@ -35,13 +45,30 @@ async function usersTab(box) {
       } }, "✖ Reject")))) : null;
 
   const rows = all.filter((u) => u.status !== "PENDING");
-  clear(box, pendingBox,
+  const noBday = rows.filter((u) => !u.date_of_birth && u.status === "ACTIVE");
+  const missingBox = noBday.length ? h("div", { class: "alert warning" },
+    h("strong", null, `🎂 ${noBday.length} ${noBday.length === 1 ? "person has" : "people have"} no birthday yet. `),
+    "Birthdays are needed for reminders. Add them here:",
+    h("div", { class: "row", style: { marginTop: ".5rem", flexWrap: "wrap" } }, noBday.map((u) => {
+      const inp = dobInput();
+      return h("span", { class: "row", style: { gap: ".4rem" } }, h("span", null, u.full_name), inp,
+        h("button", { class: "btn small primary", type: "button", onclick: (e) => busy(e.currentTarget, async () => {
+          if (!inp.value) return toast("Pick the date of birth first.", "error");
+          try {
+            if (u.id === me.id) await api.patch("/auth/me", { date_of_birth: inp.value });
+            else await api.patch(`/users/${u.id}`, { date_of_birth: inp.value });
+            toast(`Saved ${u.full_name}'s birthday.`, "success"); show("users", true);
+          } catch (err) { fail(err); }
+        }) }, "Save"));
+    }))) : null;
+  clear(box, pendingBox, missingBox,
     h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", null, "Everyone"), h("button", { class: "btn primary", type: "button", onclick: createUser }, "➕ Create account")),
       h("div", { class: "table-wrap" }, h("table", { class: "cards-sm" },
-        h("thead", null, h("tr", null, ["Name", "User ID", "Main email", "Role", "Status", "Household", "Last sign-in", ""].map((t) => h("th", null, t)))),
+        h("thead", null, h("tr", null, ["Name", "User ID", "Main email", "Birthday", "Role", "Status", "Household", "Last sign-in", ""].map((t) => h("th", null, t)))),
         h("tbody", null, rows.map((u) => h("tr", null,
-          h("td", { "data-label": "Name" }, h("strong", null, u.full_name)), h("td", { "data-label": "User ID" }, u.user_id),
+          h("td", { "data-label": "Name" }, h("strong", null, u.full_name), u.relationship ? h("span", { class: "muted" }, ` (${u.relationship})`) : null), h("td", { "data-label": "User ID" }, u.user_id),
           h("td", { "data-label": "Email" }, u.email || "—", u.emails && u.emails.length > 1 ? h("span", { class: "muted" }, ` +${u.emails.length - 1}`) : null),
+          h("td", { "data-label": "Birthday" }, birthdayText(u.date_of_birth) || pill("missing", "warning")),
           h("td", { "data-label": "Role" }, (u.role || "").replace("_", " ").toLowerCase()), h("td", { "data-label": "Status" }, pill(u.status), u.locked ? pill("locked", "danger") : null),
           h("td", { "data-label": "Household" }, u.household_name || "—"), h("td", { "data-label": "Last sign-in" }, fmtDateTime(u.last_login_at)),
           h("td", { "data-label": "" }, u.id === me.id ? h("a", { class: "btn small", href: "/profile.html" }, "My profile")
@@ -50,17 +77,20 @@ async function usersTab(box) {
 
 function createUser() {
   const f = { user_id: h("input", { type: "text", maxlength: "40", autocapitalize: "none" }), full_name: h("input", { type: "text", maxlength: "120" }),
-    email: h("input", { type: "email", maxlength: "254" }), temporary_password: h("input", { type: "text", maxlength: "128", placeholder: "Leave empty to generate one" }),
+    email: h("input", { type: "email", maxlength: "254" }), date_of_birth: dobInput(), relationship: relInput(), temporary_password: h("input", { type: "text", maxlength: "128", placeholder: "Leave empty to generate one" }),
     role: select("role", me.is_super_admin ? [["MEMBER", "Member"], ["ADMIN", "Admin"]] : [["MEMBER", "Member"]], "MEMBER"),
     household_id: me.is_super_admin ? select("household_id", households.map((x) => [x.id, x.name]), me.household_id) : null };
   dialog({
     title: "Create an account",
     body: h("div", null, h("p", { class: "muted" }, "The person will be asked to choose their own password at first sign-in."),
-      field("Full name", f.full_name), field("User ID (for signing in)", f.user_id), field("Email (optional)", f.email),
+      field("Full name", f.full_name), field("User ID (for signing in)", f.user_id), field("Date of birth", f.date_of_birth),
+      field("Relationship in the family (optional)", f.relationship), field("Email (optional)", f.email),
       field("Temporary password", f.temporary_password), field("Role", f.role), f.household_id ? field("Household", f.household_id) : null),
     actions: [{ label: "Cancel" }, { label: "Create", kind: "primary", handler: async () => {
+      if (!f.date_of_birth.value) { toast("Date of birth is required for every new account.", "error"); return false; }
       try {
         const r = await api.post("/users/create", { user_id: f.user_id.value.trim(), full_name: f.full_name.value.trim(), email: f.email.value.trim() || null,
+          date_of_birth: f.date_of_birth.value, relationship: f.relationship.value.trim() || null,
           temporary_password: f.temporary_password.value || null, role: f.role.value, household_id: f.household_id ? +f.household_id.value : null });
         secretDialog("Account created", `Give these to ${r.user.full_name} in person — User ID: ${r.user.user_id}. Temporary password:`, r.temporary_password, r.message);
         show("users");
@@ -80,6 +110,8 @@ async function manageUser(pk) {
   const statusSel = select("status", [["ACTIVE", "Active"], ["DISABLED", "Disabled (cannot sign in)"]], u.status === "DISABLED" ? "DISABLED" : "ACTIVE");
   const roleSel = me.is_super_admin ? select("role", [["MEMBER", "Member"], ["ADMIN", "Admin"]], u.role) : null;
   const hhSel = me.is_super_admin ? select("hh", households.map((x) => [x.id, x.name]), u.household_id) : null;
+  const dob = dobInput(u.date_of_birth);
+  const rel = relInput(u.relationship);
   const newEmail = h("input", { type: "email", placeholder: "new.address@example.com", "aria-label": "New email" });
   const makePrimary = h("input", { type: "checkbox", checked: true });
   const merge = h("input", { type: "checkbox" });
@@ -91,6 +123,15 @@ async function manageUser(pk) {
     h("dl", { class: "kv" }, h("dt", null, "User ID"), h("dd", null, u.user_id), h("dt", null, "Status"), h("dd", null, pill(u.status)),
       h("dt", null, "Signs in with"), h("dd", null, `${u.has_password ? "password" : ""}${u.google_linked ? " · Google" : ""}${u.auth_provider === "neon" ? " · Neon Auth" : ""}`),
       h("dt", null, "Created"), h("dd", null, fmtDateTime(u.created_at)), h("dt", null, "Last sign-in"), h("dd", null, fmtDateTime(u.last_login_at))),
+    h("h3", null, "Birthday"),
+    h("div", { class: "row" }, dob, act("Save birthday", async () => {
+      if (!dob.value) return toast("Pick the date of birth first.", "error");
+      await api.patch(`/users/${pk}`, { date_of_birth: dob.value }); toast("Birthday saved.", "success"); refresh();
+    })),
+    h("h3", null, "Relationship in the family"),
+    h("div", { class: "row" }, rel, act("Save relationship", async () => {
+      await api.patch(`/users/${pk}`, { relationship: rel.value.trim() }); toast("Relationship saved.", "success"); refresh();
+    })),
     h("h3", null, "Access"),
     h("div", { class: "row" }, statusSel, act("Save status", async () => { await api.post(`/users/${pk}/status`, { status: statusSel.value }); toast("Status saved.", "success"); refresh(); })),
     roleSel ? h("div", { class: "row" }, roleSel, act("Save role", async () => { await api.post(`/users/${pk}/role`, { role: roleSel.value }); toast("Role saved.", "success"); refresh(); })) : null,
@@ -220,7 +261,9 @@ async function sheetsTab(box) {
   const enabled = chk(s.enabled); const auto = chk(s.auto_sync); const allIn = chk(s.all_in_one_sheet); const monthly = chk(s.monthly_sheets);
   const queue = s.queue || {};
   clear(box, h("div", { class: "card" }, h("h2", null, "Google Sheets"),
-    s.credentials_configured ? null : h("div", { class: "alert warning" }, "The server has no Google service-account key yet. See docs/google-sheets.md — it is free and needs no credit card."),
+    s.credentials_configured ? null : h("div", { class: "alert warning" }, "The server has no Google key yet. Follow the ",
+      h("a", { href: "https://github.com/PriyojitComputerVision/HouseHold/blob/main/docs/google-sheets.md", target: "_blank", rel: "noopener noreferrer" }, "Google Sheets setup guide ↗"),
+      ". It is free and needs no credit card."),
     s.service_account_email ? h("div", { class: "alert info" }, "Share your Google Sheet with ", h("strong", null, s.service_account_email), " as an Editor.") : null,
     field("Spreadsheet", id),
     h("label", { class: "check" }, enabled, "Sync is on"),

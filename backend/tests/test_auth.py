@@ -20,7 +20,7 @@ def test_register_creates_pending_user_who_cannot_access_finances(client):
     anon = client.browser()
     r = anon.post("/api/v1/auth/register", json={"user_id": "Dad.Sharma", "full_name": "Dad Sharma",
                                                  "email": "dad@example.com", "password": PASSWORD,
-                                                 "confirm_password": PASSWORD})
+                                                 "confirm_password": PASSWORD, "date_of_birth": "1958-08-15"})
     assert r.status_code == 201, r.text
     assert r.json()["user"]["status"] == "PENDING"
     data = anon.login("dad.sharma")
@@ -44,7 +44,7 @@ def test_register_creates_pending_user_who_cannot_access_finances(client):
 def test_registration_validation(client):
     anon = client.browser()
     base = {"user_id": "user1", "full_name": "User One", "email": "u1@example.com", "password": PASSWORD,
-            "confirm_password": PASSWORD}
+            "confirm_password": PASSWORD, "date_of_birth": "1990-01-31"}
     assert anon.post("/api/v1/auth/register", json={**base, "confirm_password": "x"}).status_code == 422
     assert anon.post("/api/v1/auth/register", json={**base, "password": "short", "confirm_password": "short"}).json()[
         "error"]["code"] == "WEAK_PASSWORD"
@@ -69,7 +69,7 @@ def test_invalid_password_and_lockout(client):
 def test_temporary_password_forces_change(client):
     admin = client.super_admin()
     r = admin.post("/api/v1/users/create", json={"user_id": "mom", "full_name": "Mom", "email": "mom@example.com",
-                                                 "role": "MEMBER", "status": "ACTIVE"})
+                                                 "role": "MEMBER", "status": "ACTIVE", "date_of_birth": "1962-11-02"})
     temp = r.json()["temporary_password"]
     mom = client.browser()
     assert mom.login("mom", temp)["next"] == "/profile.html?force=1"
@@ -225,7 +225,8 @@ def test_admin_merges_duplicate_pending_registration_email(client):
     client.make_user(admin, "nani", email="nani.old@example.com")
     anon = client.browser()
     anon.post("/api/v1/auth/register", json={"user_id": "nani2", "full_name": "Nani Again", "email": "nani.new@example.com",
-                                             "password": PASSWORD, "confirm_password": PASSWORD})
+                                             "password": PASSWORD, "confirm_password": PASSWORD,
+                                             "date_of_birth": "1950-04-10"})
     nani = next(u for u in admin.get("/api/v1/users").json() if u["user_id"] == "nani")
     r = admin.post(f"/api/v1/users/{nani['id']}/emails", json={"email": "nani.new@example.com"})
     assert r.status_code == 409 and r.json()["error"]["code"] == "EMAIL_ON_PENDING_DUPLICATE"

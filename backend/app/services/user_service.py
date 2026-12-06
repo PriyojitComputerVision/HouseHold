@@ -4,7 +4,7 @@ temporary passwords, reset codes and multi-email profiles."""
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import date, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +19,7 @@ from app.services import abac_service, audit_service, notification_service, sess
 from app.services.abac_service import Resource
 from app.services.auth_service import (
     hash_password,
+    validate_date_of_birth,
     validate_full_name,
     validate_new_password,
     validate_user_id,
@@ -97,11 +98,12 @@ async def reject(db: AsyncSession, ctx: AuthContext, user_pk: int, reason: str |
 
 async def create_user(db: AsyncSession, ctx: AuthContext, *, user_id: str, full_name: str, email: str | None,
                       temporary_password: str | None, role: str, status: str, household_id: int | None,
-                      ip: str) -> tuple[User, str]:
+                      date_of_birth: date, ip: str, relationship: str | None = None) -> tuple[User, str]:
     if not ctx.has("users.manage"):
         raise Forbidden("You do not have permission to create users.")
     uid = validate_user_id(user_id)
     name = validate_full_name(full_name)
+    dob = validate_date_of_birth(date_of_birth)
     if role not in ASSIGNABLE_ROLES:
         raise ValidationFailed("Role must be ADMIN or MEMBER.")
     if role == RoleCode.ADMIN and not ctx.is_super_admin:
@@ -119,6 +121,7 @@ async def create_user(db: AsyncSession, ctx: AuthContext, *, user_id: str, full_
     password = temporary_password or security.generate_temporary_password()
     validate_new_password(password, None, uid)
     user = User(user_id=uid, full_name=name, password_hash=await hash_password(password), status=status,
+                date_of_birth=dob, relationship_label=clean_relationship(relationship),
                 must_change_password=True, auth_provider="admin", approved_by_id=ctx.user.id, approved_at=utcnow())
     db.add(user)
     await db.flush()
@@ -132,8 +135,26 @@ async def create_user(db: AsyncSession, ctx: AuthContext, *, user_id: str, full_
     return user, password
 
 
+RELATIONSHIPS = ("Father", "Mother", "Wife", "Son", "Daughter")
+
+
+def clean_relationship(value: str | None) -> str | None:
+    """Optional family relationship: one of RELATIONSHIPS (an empty value clears it)."""
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    match = next((r for r in RELATIONSHIPS if r.lower() == value.lower()), None)
+    if match is None:
+        raise ValidationFailed(f"Relationship must be one of: {', '.join(RELATIONSHIPS)}.",
+                               details=[{"field": "relationship"}])
+    return match
+
+
 async def update_profile(db: AsyncSession, ctx: AuthContext, target: User, *, full_name: str | None = None,
-                         phone: str | None = None, ip: str = "") -> User:
+                         phone: str | None = None, date_of_birth: date | None = None,
+                         relationship: str | None = None, ip: str = "") -> User:
     if full_name is not None:
         target.full_name = validate_full_name(full_name)
     if phone is not None:
@@ -141,6 +162,10 @@ async def update_profile(db: AsyncSession, ctx: AuthContext, target: User, *, fu
         if phone and not all(c.isdigit() or c in "+- " for c in phone) or len(phone) > 20:
             raise ValidationFailed("Please enter a valid phone number.")
         target.phone = phone or None
+    if date_of_birth is not None:
+        target.date_of_birth = validate_date_of_birth(date_of_birth)
+    if relationship is not None:  # set by admins only (the /auth/me route never passes it); "" clears it
+        target.relationship_label = clean_relationship(relationship)
     audit_service.log(db, "user.profile_update", actor=ctx.user, entity_type="user", entity_id=target.id, ip=ip)
     await db.commit()
     return target

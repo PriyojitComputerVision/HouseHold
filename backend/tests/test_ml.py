@@ -151,14 +151,22 @@ def test_training_disabled_blocks_everyone(client):
     assert any(entry["action"] == "ml.training_denied" for entry in logs)
 
 
-def test_insufficient_data_trains_no_model_and_uses_baseline(client):
+def test_training_waits_for_enough_data_and_baseline_stays(client):
     admin = client.super_admin()
     admin.put("/api/v1/ml/settings", json={"training_enabled": True})
     _seed_history(client, months=2)
-    job = _train(client, admin)
-    assert "Insufficient" in job["stage"]
-    model = admin.get(f"/api/v1/ml/models/{job['model_id']}").json()
-    assert model["recommendation"] == "INSUFFICIENT_DATA" and model["status"] == "FAILED"
+    ready = admin.get("/api/v1/ml/readiness").json()
+    assert ready["ready"] is False and ready["complete_months"] == 2 and ready["needed_months"] == 6
+    # Manual training is refused up front: no job, no model.
+    r = admin.post("/api/v1/ml/training")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "NOT_ENOUGH_DATA"
+    assert admin.get("/api/v1/ml/training").json() == []
+    # Scheduled training does not start either.
+    from app.workers.runner import schedule_training
+
+    admin.put("/api/v1/ml/settings", json={"scheduled_training_enabled": True})
+    assert client.call(schedule_training) == 0
+    assert admin.get("/api/v1/ml/training").json() == []
     pred = admin.get("/api/v1/ml/predictions").json()
     assert pred["source"] == "baseline" and "Baseline" in pred["source_label"]
 

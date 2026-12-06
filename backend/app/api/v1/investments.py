@@ -40,6 +40,11 @@ class InvestmentIn(BaseModel):
                                            description="Amount invested on the start date (creates a contribution)")
     current_value: Decimal | None = Field(default=None, ge=0, le=MAX, decimal_places=2,
                                           description="Today's value, if known (creates a valuation)")
+    invested_so_far: Decimal | None = Field(default=None, gt=0, le=MAX, decimal_places=2,
+                                            description="Total paid in up to today, when individual payments "
+                                                        "are not known (spread over the regular payment dates)")
+    paid_regularly_since_start: bool = Field(default=False, description="Fill in the regular payment for every "
+                                                                        "past due date since the start date")
 
     @field_validator("name")
     @classmethod
@@ -98,9 +103,11 @@ async def portfolio(db: DB, ctx: AuthContext = View):
 
 
 @router.get("/forecast")
-async def forecast(db: DB, years: int = Query(10, ge=1, le=30), ctx: AuthContext = View):
-    """Per-holding and portfolio projections with 95% intervals and backtest losses."""
-    return jsonable(await investment_service.forecast(db, ctx, years))
+async def forecast(db: DB, years: int = Query(10, ge=1, le=60), until_age: int | None = Query(None, ge=1, le=110),
+                   ctx: AuthContext = View):
+    """Per-holding and portfolio projections with 95% intervals and backtest losses.
+    ``until_age`` projects until the signed-in person reaches that age (needs their date of birth)."""
+    return jsonable(await investment_service.forecast(db, ctx, years, until_age))
 
 
 @router.get("")

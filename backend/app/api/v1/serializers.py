@@ -35,6 +35,8 @@ def user_out(u: User, *, detailed: bool = False) -> dict:
         "status": u.status, "role": u.role,
         "effective_role": u.status if u.status != "ACTIVE" else u.role,
         "household_id": u.household_id,
+        "date_of_birth": jsonable(u.date_of_birth),
+        "relationship": u.relationship_label,
         "household_name": u.membership.household.name if u.membership and u.membership.household else None,
     }
     if detailed:

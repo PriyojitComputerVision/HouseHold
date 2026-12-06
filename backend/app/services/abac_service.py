@@ -145,6 +145,7 @@ POLICIES: dict[tuple[str, str], Policy] = {
     ("receipt", "upload"): _expense_edit,
     ("receipt", "delete"): _expense_edit,
     ("notice", "view"): _household_member,
+    ("birthday", "list"): _household_member,
     ("notice", "manage"): _notice_manage,
     ("investment", "list"): _household_member,
     ("investment", "create"): _household_member,

@@ -110,7 +110,8 @@ def test_admin_limits_cannot_promote_or_touch_super_admin(client):
     assert admin.post(f"/api/v1/users/{boss_u['id']}/role", json={"role": "SUPER_ADMIN"}).status_code == 422
     assert admin.post(f"/api/v1/users/{sa['id']}/status", json={"status": "DISABLED"}).status_code in (403, 404)
     # Admin cannot create other admins.
-    r = boss.post("/api/v1/users/create", json={"user_id": "admin2", "full_name": "Admin Two", "role": "ADMIN"})
+    r = boss.post("/api/v1/users/create", json={"user_id": "admin2", "full_name": "Admin Two", "role": "ADMIN",
+                                                    "date_of_birth": "1975-02-02"})
     assert r.status_code == 403
 
 
@@ -122,7 +123,8 @@ def test_super_admin_grants_and_revokes_ml_permissions(client):
     assert boss.post("/api/v1/ml/training").status_code == 403
     r = admin.put(f"/api/v1/users/{boss_pk}/permissions", json={"changes": {"ml.train": True}})
     assert r.status_code == 200 and "ml.train" in r.json()["effective"]
-    assert boss.post("/api/v1/ml/training").status_code == 202
+    r = boss.post("/api/v1/ml/training")  # permitted now; refused only because there is no history yet
+    assert r.status_code == 422 and r.json()["error"]["code"] == "NOT_ENOUGH_DATA"
     assert boss.post("/api/v1/ml/models/1/publish", json={}).status_code == 403  # no ml.publish
     admin.put(f"/api/v1/users/{boss_pk}/permissions", json={"changes": {"ml.train": False, "users.manage": False}})
     assert boss.get("/api/v1/users").status_code == 403
@@ -135,7 +137,8 @@ def test_rejected_and_disabled_users_are_blocked(client):
     admin = client.super_admin()
     anon = client.browser()
     anon.post("/api/v1/auth/register", json={"user_id": "stranger", "full_name": "Stranger", "email": "s@example.com",
-                                             "password": "Str0ng!Passw0rd", "confirm_password": "Str0ng!Passw0rd"})
+                                             "password": "Str0ng!Passw0rd", "confirm_password": "Str0ng!Passw0rd",
+                                             "date_of_birth": "1980-06-01"})
     anon.login("stranger")
     pk = next(u["id"] for u in admin.get("/api/v1/users/pending").json() if u["user_id"] == "stranger")
     assert admin.post("/api/v1/users/reject", json={"user_pk": pk}).status_code == 200

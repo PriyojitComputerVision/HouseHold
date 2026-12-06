@@ -44,7 +44,7 @@ TOTAL_VALUE_CELL = "L1"
 def row_for(e: Expense) -> list:
     return [expense_service.expense_code(e), e.expense_date.isoformat(), e.description,
             e.category.name if e.category else "", e.subcategory.name if e.subcategory else "",
-            e.paid_by.full_name if e.paid_by else "", e.payment_method.replace("_", " ").title(),
+            e.paid_by.full_name if e.paid_by else "", ("UPI" if e.payment_method == "UPI" else e.payment_method.replace("_", " ").title()),
             float(e.amount), e.created_by.full_name if e.created_by else ""]
 
 

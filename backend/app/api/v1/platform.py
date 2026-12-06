@@ -121,6 +121,12 @@ async def start_training(request: Request, db: DB, ctx: AuthContext = MLTrain):
     return jsonable(ml_service.job_out(job))
 
 
+@ml_router.get("/readiness")
+async def training_readiness(db: DB, ctx: AuthContext = MLView):
+    """How much expense history exists versus what training needs (the Train button uses this)."""
+    return jsonable(await ml_service.readiness(db, ctx.household_id))
+
+
 @ml_router.get("/training")
 async def training_history(db: DB, ctx: AuthContext = MLView):
     return jsonable([ml_service.job_out(j) for j in await ml_service.list_jobs(db, ctx.household_id)])

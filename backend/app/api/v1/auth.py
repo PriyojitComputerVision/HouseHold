@@ -62,7 +62,7 @@ def _next_page(user: User) -> str:
 async def register(body: RegisterIn, request: Request, db: DB):
     user = await auth_service.register(db, user_id=body.user_id, full_name=body.full_name, email=body.email,
                                        password=body.password, confirm_password=body.confirm_password,
-                                       ip=client_ip(request))
+                                       date_of_birth=body.date_of_birth, ip=client_ip(request))
     return {"message": "Registration received. An administrator must approve your account before you can use it.",
             "user": user_out(user)}
 
@@ -153,7 +153,7 @@ async def me(ctx: AuthContext = SelfAny):
 async def update_me(body: ProfileUpdateIn, request: Request, db: DB,
                     ctx: AuthContext = guard("profile", "edit", roles=ANY_SIGNED_IN, allow_password_change=True)):
     user = await user_service.update_profile(db, ctx, ctx.user, full_name=body.full_name, phone=body.phone,
-                                             ip=client_ip(request))
+                                             date_of_birth=body.date_of_birth, ip=client_ip(request))
     ctx.user = user
     return me_out(ctx)
 

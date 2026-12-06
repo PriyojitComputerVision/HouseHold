@@ -14,6 +14,7 @@ let types = [];
 let members = [];
 let today = "";
 let years = 10;
+let untilAge = null; // when set, project until the signed-in person reaches this age
 
 const FREQ = [["NONE", "No regular payment"], ["MONTHLY", "Every month"], ["QUARTERLY", "Every 3 months"], ["HALF_YEARLY", "Every 6 months"], ["YEARLY", "Every year"]];
 const COMP = [["YEARLY", "Yearly"], ["HALF_YEARLY", "Half-yearly"], ["QUARTERLY", "Quarterly"], ["MONTHLY", "Monthly"]];
@@ -46,13 +47,28 @@ function investmentForm(inv) {
     owner_id: select("owner_id", members.map((m) => [m.id, m.full_name]), inv ? inv.owner_id : me.id),
     notes: h("textarea", { maxlength: "1000" }, inv ? inv.notes || "" : ""),
     opening_amount: h("input", { type: "text", inputmode: "decimal", placeholder: "Amount invested at the start" }),
+    invested_so_far: h("input", { type: "text", inputmode: "decimal", placeholder: "e.g. 2,40,000" }),
     current_value: h("input", { type: "text", inputmode: "decimal", placeholder: "Today's value, if you know it" }),
   };
-  const rateBox = h("div", { class: "grid cols-2" }, field("Interest rate (% a year)", f.interest_rate, "PPF, FD, RD, EPF, SSY, bonds. For LIC you may leave it empty."), field("Interest added", f.compounding));
+  const rateHint = h("span");
+  const rateBox = h("div", { class: "grid cols-2" }, field("Interest rate (% a year)", f.interest_rate, rateHint), field("Interest added", f.compounding));
+  // What has been paid so far: no need to type every past payment.
+  const HISTORY = [["total", "I know the total I have paid so far"], ["regular", "I have paid the regular amount since the start date"],
+    ["opening", "One amount at the start"], ["none", "Nothing yet / I will add payments later"]];
+  const hist = h("div", { class: "stack", role: "radiogroup", "aria-label": "What has been paid so far" },
+    HISTORY.map(([v, label], i) => h("label", { class: "check" }, h("input", { type: "radio", name: "hist", value: v, checked: i === 0 }), label)));
+  const histValue = () => (hist.querySelector("input:checked") || {}).value;
+  const totalBox = field("Total paid so far (₹)", f.invested_so_far, "We spread it over your regular payment dates (or put it on the start date) for the return calculation.");
+  const openingBox = field("Amount invested at start (₹)", f.opening_amount);
+  const regularNote = h("div", { class: "hint" }, "Every past payment is filled in from the start date using the regular amount and how often you pay below.");
+  const syncHist = () => { const v = histValue(); totalBox.hidden = v !== "total"; openingBox.hidden = v !== "opening"; regularNote.hidden = v !== "regular"; };
+  hist.addEventListener("change", syncHist);
+  syncHist();
   const licBox = h("div", { class: "grid cols-2" }, field("Sum assured (₹)", f.sum_assured), field("Expected maturity amount (₹, optional)", f.expected_maturity_value));
   const sync = () => {
     const k = typeInfo(t.value);
     rateBox.hidden = k.kind !== "fixed";
+    rateHint.textContent = k.typical_rate ? `Not sure? Leave it empty: about ${k.typical_rate}% a year is assumed (shown as an assumption).` : "";
     licBox.hidden = t.value !== "LIC";
   };
   t.addEventListener("change", sync);
@@ -61,9 +77,12 @@ function investmentForm(inv) {
     field("Type", t), field("Name", f.name),
     h("div", { class: "grid cols-2" }, field("Where (institution)", f.institution), field("Policy / folio / account no.", f.reference, "Stored encrypted.")),
     h("div", { class: "grid cols-2" }, field("Start date", f.start_date), field("Maturity date (if any)", f.maturity_date)),
-    inv ? null : h("div", { class: "grid cols-2" }, field("Amount invested at start (₹)", f.opening_amount), field("Value today (₹, optional)", f.current_value)),
     rateBox, licBox,
-    h("div", { class: "grid cols-2" }, field("Regular payment (SIP / premium / deposit) ₹", f.contribution_amount), field("How often", f.contribution_frequency)),
+    h("div", { class: "grid cols-2" }, field("Regular payment (SIP / premium / deposit) ₹", f.contribution_amount),
+      field("How often", f.contribution_frequency, "Monthly, quarterly, half-yearly or yearly.")),
+    inv ? null : h("fieldset", { class: "card", style: { padding: ".8rem 1rem", margin: ".6rem 0" } },
+      h("legend", null, "What have you paid so far?"), hist, totalBox, openingBox, regularNote,
+      field("Value today (₹, optional)", f.current_value, "From the latest statement, app or passbook, if you know it.")),
     field("Belongs to", f.owner_id), field("Notes", f.notes));
   const value = () => {
     const out = {
@@ -74,7 +93,13 @@ function investmentForm(inv) {
       sum_assured: licBox.hidden ? null : amt(f.sum_assured), expected_maturity_value: licBox.hidden ? null : amt(f.expected_maturity_value),
       owner_id: +f.owner_id.value, notes: f.notes.value.trim() || null,
     };
-    if (!inv) { out.opening_amount = amt(f.opening_amount); out.current_value = amt(f.current_value); }
+    if (!inv) {
+      const v = histValue();
+      out.current_value = amt(f.current_value);
+      out.invested_so_far = v === "total" ? amt(f.invested_so_far) : null;
+      out.opening_amount = v === "opening" ? amt(f.opening_amount) : null;
+      out.paid_regularly_since_start = v === "regular";
+    }
     return out;
   };
   return { body, value };
@@ -161,11 +186,21 @@ async function detail(id) {
 
 // ------------------------------------------------------------------ page
 async function loadForecast() {
-  const f = await api.get("/investments/forecast", { years });
+  let f;
+  try {
+    f = await api.get("/investments/forecast", untilAge ? { until_age: untilAge } : { years });
+  } catch (e) {
+    untilAge = null;
+    clear($("#fcText"), h("div", { class: "alert warning" }, errorText(e),
+      e.code === "DATE_OF_BIRTH_MISSING" ? [" ", h("a", { href: "/profile.html" }, "Open My profile")] : null));
+    return;
+  }
+  const yrs = f.years;
+  const age = f.age;
   const p = f.portfolio;
   $("#fcCard").hidden = !f.holdings.length;
   if (!f.holdings.length) return;
-  const labels = p.map((x) => (x.year === 0 ? "Now" : `${x.year}y`));
+  const labels = p.map((x) => (x.year === 0 ? "Now" : age ? `Age ${age.current_age + x.year}` : `${x.year}y`));
   upsert($("#fcChart"), {
     type: "line",
     data: {
@@ -181,12 +216,13 @@ async function loadForecast() {
   });
   const last = p[p.length - 1];
   clear($("#fcText"),
-    h("p", null, `In ${years} years your investments are most likely to be worth about `, h("strong", null, money(last.p50, { whole: true })),
+    h("p", null, age ? `By age ${age.until_age} (in about ${yrs} years) your investments are most likely to be worth about `
+      : `In ${yrs} years your investments are most likely to be worth about `, h("strong", null, money(last.p50, { whole: true })),
       ". With 95% confidence, between ", h("strong", null, money(last.p2_5, { whole: true })), " and ", h("strong", null, money(last.p97_5, { whole: true })), "."),
     h("p", { class: "muted" }, f.method_note),
     h("details", null, h("summary", { style: { cursor: "pointer", fontWeight: 600 } }, "How each investment is forecast (and how well the model tested)"),
       h("div", { class: "table-wrap", style: { marginTop: ".6rem" } }, h("table", { class: "cards-sm" },
-        h("thead", null, h("tr", null, ["Investment", "Method", "Test on your history", `In ${years} years (95% range)`, "At maturity"].map((x) => h("th", null, x)))),
+        h("thead", null, h("tr", null, ["Investment", "Method", "Test on your history", `In ${yrs} years (95% range)`, "At maturity"].map((x) => h("th", null, x)))),
         h("tbody", null, f.holdings.map((x) => {
           const bt = x.details && x.details.backtest;
           const end = x.projection[x.projection.length - 1];
@@ -238,15 +274,30 @@ async function main() {
   today = (await config()).today;
   [types, members] = await Promise.all([api.get("/investments/types"), api.get("/users/members")]);
   members = members.filter((m) => m.status === "ACTIVE");
-  const yearsSel = select("years", [[5, "5 years"], [10, "10 years"], [15, "15 years"], [20, "20 years"], [30, "30 years"]], years, { "aria-label": "Forecast years", style: "max-width:10rem" });
-  yearsSel.addEventListener("change", () => { years = +yearsSel.value; loadForecast(); });
+  const yearsSel = select("years", [[5, "5 years"], [10, "10 years"], [15, "15 years"], [20, "20 years"], [30, "30 years"],
+    ["age", "Until my age…"]], years, { "aria-label": "Forecast years", style: "max-width:12rem" });
+  const ageInput = h("input", { type: "number", min: "1", max: "110", value: "60", inputmode: "numeric", "aria-label": "Age", style: { maxWidth: "6rem" } });
+  const ageBox = h("span", { class: "row", hidden: true, style: { gap: ".4rem" } }, h("span", null, "Age"), ageInput,
+    h("button", { class: "btn small primary", type: "button", onclick: () => { untilAge = +ageInput.value || 60; loadForecast(); } }, "Show"));
+  yearsSel.addEventListener("change", () => {
+    ageBox.hidden = yearsSel.value !== "age";
+    if (yearsSel.value === "age") {
+      if (!me.date_of_birth) {
+        clear($("#fcText"), h("div", { class: "alert warning" }, "Add your date of birth in ", h("a", { href: "/profile.html" }, "My profile"),
+          " to project until an age."));
+        return;
+      }
+      untilAge = +ageInput.value || 60;
+    } else { untilAge = null; years = +yearsSel.value; }
+    loadForecast();
+  });
   clear($("main"),
     h("div", { class: "page-head" }, h("h1", null, "Investments"), h("button", { class: "btn primary big", type: "button", onclick: () => edit(null) }, "➕ Add an investment")),
     h("div", { id: "cards", class: "grid cols-3" }),
     h("div", { class: "grid cols-2", style: { marginTop: "1rem" } },
       h("div", { class: "card", id: "allocCard" }, h("h2", null, "Where it is invested"), h("div", { class: "chart-box" }, h("canvas", { id: "alloc", role: "img", "aria-label": "Allocation" })), h("ul", { id: "allocList", class: "muted" })),
       h("div", { class: "card" }, h("h2", null, "Coming up"), h("div", { id: "upcoming" }))),
-    h("div", { class: "card", id: "fcCard" }, h("div", { class: "card-head" }, h("h2", null, "🔮 Forecast"), yearsSel),
+    h("div", { class: "card", id: "fcCard" }, h("div", { class: "card-head" }, h("h2", null, "🔮 Forecast"), h("span", { class: "row", style: { gap: ".5rem", flexWrap: "wrap" } }, yearsSel, ageBox)),
       h("div", { class: "chart-box tall" }, h("canvas", { id: "fcChart", role: "img", "aria-label": "Investment forecast with 95% range" })),
       h("div", { id: "fcText" })),
     h("div", { id: "list" }));

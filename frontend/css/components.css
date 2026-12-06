@@ -152,3 +152,9 @@ code.secret { font-size: 1.2rem; padding: .3rem .6rem; background: var(--surface
 .whatif-row { display: grid; grid-template-columns: minmax(7rem, 1.2fr) 2fr 4.5rem 7rem; gap: .6rem; align-items: center; padding: .35rem 0; border-bottom: 1px dashed var(--border); }
 .whatif-row input[type=range] { width: 100%; }
 .loading { opacity: .6; pointer-events: none; }
+
+/* Birthdays card on Home */
+.birthday-list { list-style: none; margin: 0; padding: 0; }
+.birthday-list li { padding: .6rem 0; border-bottom: 1px solid var(--border); flex-wrap: wrap; gap: .5rem; }
+.birthday-list li:last-child { border-bottom: 0; }
+.birthday-list li.soon strong::after { content: " 🎉"; }

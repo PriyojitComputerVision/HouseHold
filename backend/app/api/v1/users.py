@@ -3,6 +3,8 @@ password resets), households, admin session management. All endpoints guarded.""
 
 from __future__ import annotations
 
+from datetime import date
+
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -43,6 +45,8 @@ class CreateUserIn(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
     email: str | None = Field(default=None, max_length=254)
     temporary_password: str | None = Field(default=None, max_length=128)
+    date_of_birth: date
+    relationship: str | None = Field(default=None, max_length=40)
     role: str = "MEMBER"
     status: str = "ACTIVE"
     household_id: int | None = None
@@ -82,6 +86,8 @@ class DeleteUserIn(BaseModel):
 class ProfileIn(BaseModel):
     full_name: str | None = Field(default=None, min_length=2, max_length=120)
     phone: str | None = Field(default=None, max_length=20)
+    date_of_birth: date | None = None
+    relationship: str | None = Field(default=None, max_length=40, description="Empty string clears it")
 
 
 @router.get("")
@@ -122,7 +128,8 @@ async def create(body: CreateUserIn, request: Request, db: DB,
     user, password = await user_service.create_user(
         db, ctx, user_id=body.user_id, full_name=body.full_name, email=body.email,
         temporary_password=body.temporary_password, role=body.role, status=body.status,
-        household_id=body.household_id, ip=client_ip(request))
+        household_id=body.household_id, date_of_birth=body.date_of_birth, relationship=body.relationship,
+        ip=client_ip(request))
     return {"user": user_out(user, detailed=True), "temporary_password": password,
             "message": "Give these credentials to the user in person. They must change the password at first login. "
                        "This password will not be shown again."}
@@ -148,7 +155,9 @@ async def get_user(user_pk: int, db: DB, ctx: AuthContext = UsersManage):
 async def update_user(user_pk: int, body: ProfileIn, request: Request, db: DB, ctx: AuthContext = UsersManage):
     target = await user_service.get_managed_user(db, ctx, user_pk)
     return user_out(await user_service.update_profile(db, ctx, target, full_name=body.full_name, phone=body.phone,
-                                                      ip=client_ip(request)), detailed=True)
+                                                      date_of_birth=body.date_of_birth,
+                                                      relationship=body.relationship, ip=client_ip(request)),
+                    detailed=True)
 
 
 @router.post("/{user_pk}/status")

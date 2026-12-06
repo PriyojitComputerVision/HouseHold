@@ -3,11 +3,13 @@ job and model listings."""
 
 from __future__ import annotations
 
+import asyncio
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import Conflict, Forbidden, NotFound
-from app.core.timeutils import utcnow
+from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+from app.core.timeutils import today, utcnow
 from app.models import MLEvaluation, MLModel, MLPublication, MLSettings, MLTrainingJob
 from app.models.enums import JobStatus
 from app.services import abac_service, audit_service
@@ -52,6 +54,19 @@ async def update_settings(db: AsyncSession, ctx: AuthContext, *, training_enable
     return s
 
 
+async def readiness(db: AsyncSession, household_id: int) -> dict:
+    """Is there enough real history to train? Same rules the training pipeline enforces."""
+    from app.ml import data_validation, dataset
+
+    tx = await dataset.transactions(db, household_id)
+    cats = await dataset.categories(db, household_id)
+    inactive = {c.name for c in cats.values() if not c.is_active}
+    rep, _ = await asyncio.to_thread(data_validation.validate, tx, today(), inactive)
+    return {"ready": rep.sufficient, "reasons": rep.reasons, "warnings": rep.warnings,
+            "complete_months": rep.complete_months, "needed_months": data_validation.MIN_COMPLETE_MONTHS,
+            "expenses": rep.training_transactions, "needed_expenses": data_validation.MIN_TRANSACTIONS}
+
+
 async def request_training(db: AsyncSession, ctx: AuthContext, ip: str = "") -> MLTrainingJob:
     s = await get_settings_row(db, ctx.household_id)
     if not s.training_enabled:
@@ -64,6 +79,10 @@ async def request_training(db: AsyncSession, ctx: AuthContext, ip: str = "") -> 
         MLTrainingJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING])))
     if running:
         raise Conflict("A training job is already queued or running.", details={"job_id": running.id})
+    ready = await readiness(db, ctx.household_id)
+    if not ready["ready"]:
+        raise ValidationFailed("Not enough expense history to train a model yet. " + " ".join(ready["reasons"]),
+                               code="NOT_ENOUGH_DATA", details=ready)
     job = MLTrainingJob(household_id=ctx.household_id, requested_by_id=ctx.user.id, trigger="manual",
                         status=JobStatus.QUEUED, stage="Queued", logs=[], created_at=utcnow())
     db.add(job)
