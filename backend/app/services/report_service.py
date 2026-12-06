@@ -302,7 +302,7 @@ def _ascii(text: str) -> str:
 
 
 def to_pdf(rep: Report) -> bytes:
-    from xml.sax.saxutils import escape
+    from html import escape
 
     from reportlab.graphics.charts.barcharts import HorizontalBarChart, VerticalBarChart
     from reportlab.graphics.shapes import Drawing, String
@@ -343,7 +343,7 @@ def to_pdf(rep: Report) -> bytes:
         return _ascii(v) if v is not None else ""
 
     def p(text, style) -> Paragraph:
-        return Paragraph(escape(_ascii(text)), style)
+        return Paragraph(escape(_ascii(text), quote=False), style)
 
     def is_num(v) -> bool:
         return isinstance(v, Decimal) or (isinstance(v, str) and v.endswith("%"))
