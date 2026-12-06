@@ -7,6 +7,10 @@ and a phone-first layout.
 
 Everything is free and open source. No paid services and no credit card are needed.
 
+**Live app:** <https://household-priyojit.onrender.com>. Accounts are created by sign-up and
+approved by an admin. On the free plan the first visit after a quiet spell takes about a minute
+while the app wakes up.
+
 ## What it does
 
 - **Expenses:** add, edit and delete your own entries, with a built-in calculator (`120+45.5`, `-10%`),
@@ -120,8 +124,11 @@ docker image prune -f --filter label=app=household   # removes only this app's o
 
 ## Deploy to Render (free)
 
+The app is deployed at **<https://household-priyojit.onrender.com>**.
+
 [render.yaml](render.yaml) describes the service. It is a free Docker web service in Virginia, next
 to a Neon `us-east-1` database, so the many small database queries behind each page stay fast.
+To set up your own copy, follow these steps:
 
 1. Sign in at render.com with GitHub. No credit card is needed.
 2. Choose **New → Blueprint** and pick this repository.
