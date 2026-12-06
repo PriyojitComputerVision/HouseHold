@@ -101,6 +101,34 @@ def test_recurring_generation_has_no_duplicates(client):
     assert admin.get("/api/v1/recurring-expenses/upcoming").json()[0]["description"] == "Maid salary"
 
 
+
+def test_recurring_first_date_can_be_corrected_keep_or_redo(client):
+    from app.ml.investment_forecast import add_months
+
+    admin = client.super_admin()
+    t = today()
+    wrong = add_months(t, -3)
+    r = admin.post("/api/v1/recurring-expenses", json={"description": "Car Loan", "amount": "10331.00",
+                                                        "category_id": _cat(admin, "Rent and EMI"), "frequency": "MONTHLY",
+                                                        "start_date": wrong.isoformat()}).json()
+    admin.post("/api/v1/recurring-expenses/generate")
+
+    def added():
+        return sorted(i["expense_date"] for i in admin.get("/api/v1/expenses", params={"search": "Car Loan", "page_size": 100}).json()["items"])
+
+    assert len(added()) == 4
+    url = f"/api/v1/recurring-expenses/{r['id']}"
+    # Keep: earlier expenses stay; the next due date follows the new first date.
+    right = add_months(t, -6)
+    out = admin.patch(url, json={"start_date": right.isoformat()}).json()
+    assert out["start_date"] == right.isoformat() and out["next_due_date"] > t.isoformat() and len(added()) == 4
+    # Redo: the added expenses are taken back and added again from the corrected first date.
+    out = admin.patch(url, json={"start_date": right.isoformat(), "redo_added_expenses": True})
+    assert out.status_code == 200, out.text
+    got = added()
+    assert len(got) == 7 and got[0] == right.isoformat()
+    assert admin.patch(url, json={"end_date": add_months(right, -1).isoformat()}).status_code == 422
+
 def test_receipts_private_validated_and_household_scoped(client):
     admin = client.super_admin()
     e = admin.post("/api/v1/expenses", json={"description": "Medicine", "amount": "300", "category_id":
@@ -177,3 +205,45 @@ def test_bulk_import_csv(client):
                           headers={"X-CSRF-Token": admin.client.cookies.get("hc_csrf")})
     body = r.json()
     assert body["created"] == 2 and body["skipped_duplicates"] == 1 and len(body["errors"]) == 2
+
+
+def test_recurring_new_amount_from_a_date_and_year_by_year(client):
+    from datetime import date
+
+    admin = client.super_admin()
+    member = client.make_user(admin, "recmember")
+    t = today()
+    start = date(t.year - 2, 1, 5)
+    rule = admin.post("/api/v1/recurring-expenses", json={"description": "Rent", "amount": "10000.00",
+                                                           "category_id": _cat(admin, "Rent and EMI"),
+                                                           "frequency": "MONTHLY", "start_date": start.isoformat()}).json()
+    admin.post("/api/v1/recurring-expenses/generate")
+    url = f"/api/v1/recurring-expenses/{rule['id']}"
+    raise_on = date(t.year - 1, 1, 1)
+    # Members cannot change amounts; the change cannot start before the first date.
+    assert member.post(f"{url}/amount-changes", json={"effective_from": raise_on.isoformat(), "amount": "1"}).status_code == 403
+    assert admin.post(f"{url}/amount-changes", json={"effective_from": "2000-01-01", "amount": "1"}).status_code == 422
+    r = admin.post(f"{url}/amount-changes", json={"effective_from": raise_on.isoformat(), "amount": "11000",
+                                                  "update_added": True})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["amount"] == "11000.00"
+    hist = out["amount_history"]
+    assert [x["amount"] for x in hist] == ["10000.00", "11000.00"]
+    assert hist[0]["until"] == date.fromordinal(raise_on.toordinal() - 1).isoformat()
+    assert hist[1]["change_pct"] == 10.0 and hist[1]["until"] is None
+    assert out["overall"]["change_pct"] == 10.0 and out["overall"]["payments"] >= 24
+    # Expenses already added on or after the date now carry the new amount; earlier ones keep the old one.
+    items = admin.get("/api/v1/expenses", params={"search": "Rent", "page_size": 100}).json()["items"]
+    assert {i["amount"] for i in items if i["expense_date"] >= raise_on.isoformat()} == {"11000.00"}
+    assert {i["amount"] for i in items if i["expense_date"] < raise_on.isoformat()} == {"10000.00"}
+    # Year by year: 12 x 10,000 then 12 x 11,000 (+10%); admins also get the change after inflation.
+    y = admin.get("/api/v1/recurring-expenses/yearly").json()
+    years = {x["year"]: x for x in y["years"]}
+    assert years[t.year - 2]["total"] == "120000.00" and years[t.year - 1]["total"] == "132000.00"
+    assert years[t.year - 1]["change_pct"] == 10.0 and years[t.year - 1]["real_change_pct"] is not None
+    assert y["overall"]["change_pct"] == 10.0
+    assert member.get("/api/v1/recurring-expenses/yearly").json()["inflation_pct"] is None
+    # Removing the change goes back to one amount.
+    r = admin.delete(f"{url}/amount-changes/{raise_on.isoformat()}")
+    assert r.status_code == 200 and len(r.json()["amount_history"]) == 1

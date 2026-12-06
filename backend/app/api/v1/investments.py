@@ -10,10 +10,10 @@ from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
 from app.api.deps import DB, client_ip
-from app.api.guards import guard
+from app.api.guards import ADMIN_UP, guard
 from app.api.v1.serializers import jsonable
 from app.models.investment import Compounding, ContributionFrequency, InvestmentType, TxnKind
-from app.services import investment_service
+from app.services import finance_settings, investment_service
 from app.services.rbac_service import AuthContext
 
 router = APIRouter(prefix="/investments", tags=["investments"])
@@ -97,8 +97,36 @@ Create = guard("investment", "create")
 
 
 @router.get("/types")
-async def types(ctx: AuthContext = View):
-    return investment_service.types_catalog()
+async def types(db: DB, ctx: AuthContext = View):
+    return investment_service.types_catalog(await finance_settings.custom_rates(db, ctx.household_id))
+
+
+class AssumptionsIn(BaseModel):
+    inflation_pct: Decimal | None = Field(default=None, ge=0, le=30, decimal_places=2)
+    reset_inflation: bool = False
+    # {"NPS": 10, "MUTUAL_FUND": 12, ...}; null puts a type back to its default
+    rates: dict[str, Decimal | None] | None = None
+
+    @field_validator("rates")
+    @classmethod
+    def _rates(cls, v):
+        for pct in (v or {}).values():
+            if pct is not None and not (Decimal("-20") <= pct <= Decimal("40")):
+                raise ValueError("Expected returns must be between -20% and 40% a year")
+        return v
+
+
+@router.get("/assumptions")
+async def get_assumptions(db: DB, ctx: AuthContext = guard("finance_assumptions", "view", roles=ADMIN_UP)):
+    """Admins: inflation and expected yearly returns used in forecasts (defaults are labelled estimates)."""
+    return await finance_settings.get(db, ctx.household_id)
+
+
+@router.put("/assumptions")
+async def put_assumptions(body: AssumptionsIn, request: Request, db: DB,
+                          ctx: AuthContext = guard("finance_assumptions", "edit", roles=ADMIN_UP)):
+    return await finance_settings.update(db, ctx, inflation=body.inflation_pct, inflation_reset=body.reset_inflation,
+                                         rates=body.rates, ip=client_ip(request))
 
 
 @router.get("/portfolio")

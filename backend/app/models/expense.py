@@ -64,6 +64,8 @@ class RecurringExpense(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     tags: Mapped[list | None] = mapped_column(JSONText, nullable=True)
+    # Amount changes with the date they start: [{"from": "YYYY-MM-DD", "amount": "123.45"}, ...]
+    amount_history: Mapped[list | None] = mapped_column(JSONText, nullable=True)
     category: Mapped[Category] = relationship(lazy="joined")
 
 

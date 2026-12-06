@@ -262,3 +262,59 @@ def test_loss_curve_records_train_and_validation():
     curve = training.loss_curve(feat, training.default_params(len(feat)))
     assert curve and len(curve["train"]) == len(curve["validation"]) == len(curve["rounds"])
     assert "tweedie" in curve["metric"] and 1 <= curve["best_round"] <= curve["n_rounds"]
+
+
+def test_admin_ignores_months_before_tracking_started(client):
+    from datetime import timedelta
+
+    from app.core.timeutils import add_months, today
+
+    admin = client.super_admin()
+    member = client.make_user(admin, "hsmember")
+    t = today()
+    cat = next(c["id"] for c in admin.get("/api/v1/categories").json() if c["name"] == "Groceries")
+    oy, om = add_months(t.year, t.month, -3)
+    old = admin.post("/api/v1/expenses", json={"description": "Old", "amount": "5000", "category_id": cat,
+                                               "expense_date": f"{oy}-{om:02d}-10"})
+    assert old.status_code == 201, old.text
+    admin.post("/api/v1/expenses", json={"description": "Now", "amount": "100", "category_id": cat,
+                                         "expense_date": t.isoformat()})
+    assert len(admin.get("/api/v1/analytics/dashboard").json()["monthly"]) == 12
+    # Members cannot change it; a future month is refused.
+    assert member.put("/api/v1/analytics/history-start", json={"history_start": t.isoformat()}).status_code == 403
+    future = (t.replace(day=1) + timedelta(days=40)).isoformat()
+    assert admin.put("/api/v1/analytics/history-start", json={"history_start": future}).status_code == 422
+    r = admin.put("/api/v1/analytics/history-start", json={"history_start": t.isoformat()})
+    assert r.status_code == 200 and r.json()["history_start"] == t.replace(day=1).isoformat()
+    assert member.get("/api/v1/analytics/history-start").json()["history_start"] == t.replace(day=1).isoformat()
+    d = admin.get("/api/v1/analytics/dashboard").json()
+    assert len(d["monthly"]) == 1 and d["history_start"] == t.replace(day=1).isoformat()
+    # The old expense is kept, but forecasts no longer see it.
+    assert admin.get(f"/api/v1/expenses/{old.json()['id']}").status_code == 200
+    assert admin.get("/api/v1/ml/readiness").json()["expenses"] == 0
+    assert admin.put("/api/v1/analytics/history-start", json={"history_start": None}).json()["history_start"] is None
+
+
+def test_admin_ignores_single_months(client):
+    from app.core.timeutils import add_months, today
+
+    admin = client.super_admin()
+    member = client.make_user(admin, "ignmember")
+    t = today()
+    cat = next(c["id"] for c in admin.get("/api/v1/categories").json() if c["name"] == "Groceries")
+    y, m = add_months(t.year, t.month, -2)
+    ym = f"{y}-{m:02d}"
+    admin.post("/api/v1/expenses", json={"description": "Wedding month", "amount": "90000", "category_id": cat,
+                                         "expense_date": f"{ym}-15"})
+    before = admin.get("/api/v1/ml/readiness").json()["expenses"]
+    assert member.put("/api/v1/analytics/history-start", json={"ignored_months": [ym]}).status_code == 403
+    assert admin.put("/api/v1/analytics/history-start", json={"ignored_months": ["2999-01"]}).status_code == 422
+    assert admin.put("/api/v1/analytics/history-start", json={"ignored_months": ["2026-13"]}).status_code == 422
+    r = admin.put("/api/v1/analytics/history-start", json={"ignored_months": [ym]})
+    assert r.status_code == 200 and r.json()["ignored_months"] == [ym] and r.json()["history_start"] is None
+    assert admin.get("/api/v1/ml/readiness").json()["expenses"] == before - 1
+    d = admin.get("/api/v1/analytics/dashboard").json()
+    assert ym in d["ignored_months"] and all((x["year"], x["month"]) != (y, m) for x in d["monthly"])
+    # Leaving ignored_months out keeps the list; an empty list clears it.
+    assert admin.put("/api/v1/analytics/history-start", json={"history_start": None}).json()["ignored_months"] == [ym]
+    assert admin.put("/api/v1/analytics/history-start", json={"ignored_months": []}).json()["ignored_months"] == []

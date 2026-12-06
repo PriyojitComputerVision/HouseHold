@@ -120,9 +120,13 @@ class RecurringPatch(BaseModel):
     payment_method: PaymentMethod | None = None
     paid_by_id: int | None = None
     frequency: Frequency | None = None
+    start_date: date | None = None
     end_date: date | None = None
     auto_create: bool | None = None
     is_active: bool | None = None
+    # After correcting the first date or how often: remove the expenses this rule already added
+    # and add them again on the new dates (otherwise they are kept and the schedule continues).
+    redo_added_expenses: bool = False
 
 
 @recurring_router.get("")
@@ -144,6 +148,35 @@ async def create_recurring(body: RecurringIn, request: Request, db: DB, ctx: Aut
 @recurring_router.patch("/{rule_id}")
 async def update_recurring(rule_id: int, body: RecurringPatch, request: Request, db: DB, ctx: AuthContext = RecManage):
     r = await recurring_service.update(db, ctx, rule_id, body.model_dump(exclude_unset=True), ip=client_ip(request))
+    return jsonable(recurring_service.to_out(r))
+
+
+class AmountChangeIn(BaseModel):
+    effective_from: date
+    amount: Decimal = Field(gt=0, le=Decimal("100000000"), decimal_places=2)
+    update_added: bool = False  # also change expenses already added on or after the date
+
+
+@recurring_router.get("/yearly")
+async def recurring_yearly(db: DB, ctx: AuthContext = guard("recurring", "view")):
+    """Year-by-year recurring cost and its increase; admins also get the increase after inflation."""
+    from app.services import finance_settings
+
+    infl = await finance_settings.inflation_pct(db, ctx.household_id) if ctx.has(Perm.USERS_MANAGE) else None
+    return jsonable(await recurring_service.yearly(db, ctx.household_id, infl))
+
+
+@recurring_router.post("/{rule_id}/amount-changes")
+async def add_amount_change(rule_id: int, body: AmountChangeIn, request: Request, db: DB, ctx: AuthContext = RecManage):
+    r = await recurring_service.change_amount(db, ctx, rule_id, effective_from=body.effective_from, amount=body.amount,
+                                              update_added=body.update_added, ip=client_ip(request))
+    return jsonable(recurring_service.to_out(r))
+
+
+@recurring_router.delete("/{rule_id}/amount-changes/{effective_from}")
+async def remove_amount_change(rule_id: int, effective_from: date, request: Request, db: DB,
+                               ctx: AuthContext = RecManage):
+    r = await recurring_service.remove_amount_change(db, ctx, rule_id, effective_from, ip=client_ip(request))
     return jsonable(recurring_service.to_out(r))
 
 
@@ -206,3 +239,47 @@ async def members(db: DB, year: int | None = None, month: int | None = Query(Non
                   date_from: date | None = None, date_to: date | None = None, ctx: AuthContext = AnalyticsView):
     f = _filters(year, month, date_from, date_to, None, None, None)
     return jsonable(await analytics_service.member_summary(db, ctx.household_id, f))
+
+
+class HistoryStartIn(BaseModel):
+    history_start: date | None = None  # any day in the month; None = use all history
+    # Individual months to ignore ("YYYY-MM"); leave out to keep the current list.
+    ignored_months: list[Annotated[str, Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")]] | None = Field(default=None, max_length=120)
+
+
+@analytics_router.get("/history-start")
+async def get_history_start(db: DB, ctx: AuthContext = AnalyticsView):
+    from app.ml.dataset import history_start, ignored_months
+
+    skip = await ignored_months(db, ctx.household_id)
+    return jsonable({"history_start": await history_start(db, ctx.household_id),
+                     "ignored_months": sorted(f"{y}-{m:02d}" for y, m in skip)})
+
+
+@analytics_router.put("/history-start")
+async def set_history_start(body: HistoryStartIn, request: Request, db: DB,
+                            ctx: AuthContext = guard("history_start", "edit", roles=ADMIN_UP)):
+    """Admins: ignore the months before tracking really started, and/or individual months (forecasts,
+    training, tips, trend charts). The expenses themselves are kept and still appear in lists and reports."""
+    from app.core.errors import ValidationFailed
+    from app.core.timeutils import utcnow
+    from app.services import audit_service, ml_service
+
+    s = await ml_service.get_settings_row(db, ctx.household_id)
+    before = {"history_start": str(s.history_start), "ignored_months": s.ignored_months}
+    if "history_start" in body.model_fields_set:
+        start = body.history_start.replace(day=1) if body.history_start else None
+        if start and start > today():
+            raise ValidationFailed("The month to count from cannot be in the future.")
+        s.history_start = start
+    if body.ignored_months is not None:
+        now = f"{today():%Y-%m}"
+        if any(m > now for m in body.ignored_months):
+            raise ValidationFailed("Only past or current months can be ignored.")
+        s.ignored_months = sorted(set(body.ignored_months)) or None
+    s.updated_by_id, s.updated_at = ctx.user.id, utcnow()
+    audit_service.log(db, "analytics.history_start", actor=ctx.user, ip=client_ip(request),
+                      details={"before": before, "after": {"history_start": str(s.history_start),
+                                                           "ignored_months": s.ignored_months}})
+    await db.commit()
+    return jsonable({"history_start": s.history_start, "ignored_months": s.ignored_months or []})

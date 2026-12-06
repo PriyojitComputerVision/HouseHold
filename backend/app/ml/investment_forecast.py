@@ -79,6 +79,7 @@ class Holding:
     flows: list[tuple[date, str, float]] = field(default_factory=list)   # (date, kind, amount)
     valuations: list[tuple[date, float]] = field(default_factory=list)   # (as_of, value)
     is_active: bool = True
+    assumed_growth_pct: float | None = None  # admin's expected yearly return for this type (replaces the default)
 
 
 # ---------------------------------------------------------------- small helpers
@@ -193,7 +194,7 @@ def effective_rate(h: Holding) -> float | None:
     if h.rate is not None:
         return float(h.rate)
     if rate_assumed(h):
-        return TYPICAL_RATES[h.type]
+        return h.assumed_growth_pct if h.assumed_growth_pct is not None else TYPICAL_RATES[h.type]
     return None
 
 
@@ -298,6 +299,8 @@ class Plan:
 def plan_for(h: Holding, today: date) -> Plan:
     if h.type in PRIORS:
         prior_g, prior_s, label = PRIORS[h.type]
+        if h.assumed_growth_pct is not None:
+            prior_g = h.assumed_growth_pct / 100
         rets = period_log_returns(h)
         g, s, w = shrunk_params(rets, prior_g, prior_s)
         bt = backtest(rets, prior_g, prior_s)

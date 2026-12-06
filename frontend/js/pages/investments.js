@@ -15,6 +15,8 @@ let members = [];
 let today = "";
 let years = 10;
 let untilAge = null; // when set, project until the signed-in person reaches this age
+let realMoney = false; // admins: show the forecast in today's money (inflation-adjusted)
+const isAdmin = () => me && me.permissions.includes("users.manage");
 
 const FREQ = [["NONE", "No regular payment"], ["MONTHLY", "Every month"], ["QUARTERLY", "Every 3 months"], ["HALF_YEARLY", "Every 6 months"], ["YEARLY", "Every year"]];
 const COMP = [["YEARLY", "Yearly"], ["HALF_YEARLY", "Half-yearly"], ["QUARTERLY", "Quarterly"], ["MONTHLY", "Monthly"]];
@@ -233,7 +235,12 @@ async function loadForecast() {
   }
   const yrs = f.years;
   const age = f.age;
-  const p = f.portfolio;
+  const infl = f.inflation; // only sent to admins
+  const real = Boolean(realMoney && infl);
+  // Inflation-adjusted figures replace the plain ones when "today's money" is on.
+  const p = f.portfolio.map((x) => (real ? { ...x, p2_5: x.p2_5_real, p50: x.p50_real, p97_5: x.p97_5_real,
+    planned_contributions: x.planned_contributions_real } : x));
+  const nominalLast = f.portfolio[f.portfolio.length - 1];
   $("#fcCard").hidden = !f.holdings.length;
   if (!f.holdings.length) return;
   const labels = p.map((x) => (x.year === 0 ? "Now" : age ? `Age ${age.current_age + x.year}` : `${x.year}y`));
@@ -251,8 +258,14 @@ async function loadForecast() {
     options: { interaction: { mode: "index", intersect: false }, plugins: { legend: { position: "bottom" } } },
   });
   const last = p[p.length - 1];
+  const toggle = infl ? h("label", { class: "check" },
+    h("input", { type: "checkbox", checked: realMoney, onchange: (e) => { realMoney = e.target.checked; loadForecast(); } }),
+    `Show in today's money (after ${infl.pct}% a year inflation)`) : null;
   clear($("#fcText"),
-    h("p", null, age ? `By age ${age.until_age} (in about ${yrs} years) your investments are most likely to be worth about `
+    toggle,
+    real ? h("div", { class: "alert info" }, infl.note, " Plain amount at the end: ", h("strong", null, money(nominalLast.p50, { whole: true })),
+      "; in today's money: ", h("strong", null, money(nominalLast.p50_real, { whole: true })), ".") : null,
+    h("p", null, real ? "In today's money, " : "", age ? `By age ${age.until_age} (in about ${yrs} years) your investments are most likely to be worth about `
       : `In ${yrs} years your investments are most likely to be worth about `, h("strong", null, money(last.p50, { whole: true })),
       ". With 95% confidence, between ", h("strong", null, money(last.p2_5, { whole: true })), " and ", h("strong", null, money(last.p97_5, { whole: true })), "."),
     h("p", { class: "muted" }, f.method_note),
@@ -265,7 +278,8 @@ async function loadForecast() {
           return h("tr", null, h("td", { "data-label": "Investment" }, x.name),
             h("td", { "data-label": "Method" }, h("strong", null, x.method), h("div", { class: "muted" }, x.method_note)),
             h("td", { "data-label": "Test" }, bt ? `${bt.periods} periods. Loss (MAE) ${bt.model_mae} [95% CI ${bt.model_mae_ci95 ? bt.model_mae_ci95.join("–") : "—"}] vs no-growth ${bt.baseline_mae}. 95% range held ${bt.interval_coverage_95}% of the time.` : "Not enough history yet"),
-            h("td", { class: "num", "data-label": "Range" }, `${money(end.p50, { whole: true })}`, h("div", { class: "muted" }, `${money(end.p2_5, { whole: true })} – ${money(end.p97_5, { whole: true })}`)),
+            h("td", { class: "num", "data-label": "Range" }, `${money(real ? end.p50_real : end.p50, { whole: true })}`,
+              h("div", { class: "muted" }, `${money(real ? end.p2_5_real : end.p2_5, { whole: true })} – ${money(real ? end.p97_5_real : end.p97_5, { whole: true })}`)),
             h("td", { class: "num", "data-label": "Maturity" }, x.maturity ? [`${fmtDate(x.maturity.date)}: ${money(x.maturity.p50, { whole: true })}`,
               x.maturity.p2_5 !== x.maturity.p97_5 ? h("div", { class: "muted" }, `${money(x.maturity.p2_5, { whole: true })} – ${money(x.maturity.p97_5, { whole: true })}`) : null] : "—"));
         }))))));
@@ -305,6 +319,44 @@ async function load() {
   await loadForecast();
 }
 
+// Admins: inflation and the expected yearly return for each kind of investment (used when there is no
+// rate or not enough statement history). Defaults are labelled estimates; changes apply to the whole household.
+async function loadAssumptions() {
+  if (!isAdmin()) return;
+  let a;
+  try { a = await api.get("/investments/assumptions"); } catch { return; }
+  const inflation = h("input", { type: "number", step: "0.1", min: "0", max: "30", value: a.inflation_pct, inputmode: "decimal", "aria-label": "Inflation % a year", style: { maxWidth: "7rem" } });
+  const inputs = Object.fromEntries(a.rates.map((r) => [r.type, h("input", { type: "number", step: "0.1", min: "-20", max: "40", value: r.pct, inputmode: "decimal", "aria-label": `${r.label} % a year`, style: { maxWidth: "7rem" } })]));
+  clear($("#assumptions"), h("details", { class: "card" },
+    h("summary", { style: { cursor: "pointer", fontWeight: 700, fontSize: "1.15rem" } }, "⚙️ Assumptions: inflation and expected returns (admins only)"),
+    h("p", { class: "muted" }, "Used for forecasts when an investment has no rate of its own or not enough statement history (for example NPS or a mutual fund SIP). They are estimates, not promises: change them to your own view."),
+    h("div", { class: "row" }, h("label", null, "Inflation (% a year)"), inflation, h("span", { class: "muted" }, `Estimate: ${a.inflation_default_pct}%`)),
+    h("div", { class: "table-wrap" }, h("table", { class: "cards-sm" },
+      h("thead", null, h("tr", null, h("th", null, "Investment"), h("th", { class: "num" }, "Expected % a year"), h("th", { class: "num" }, "Estimate"))),
+      h("tbody", null, a.rates.map((r) => h("tr", null, h("td", { "data-label": "Investment" }, `${r.icon} ${r.label}`),
+        h("td", { class: "num", "data-label": "Expected % a year" }, inputs[r.type]),
+        h("td", { class: "num", "data-label": "Estimate" }, `${r.default_pct}%`, r.custom ? h("div", { class: "muted" }, "changed") : null)))))),
+    h("div", { class: "row" },
+      h("button", { class: "btn primary", type: "button", onclick: (e) => busy(e.currentTarget, async () => {
+        const rates = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.value === "" ? null : String(el.value)]));
+        try {
+          await api.put("/investments/assumptions", { inflation_pct: inflation.value === "" ? null : String(inflation.value), reset_inflation: inflation.value === "", rates });
+          toast("Assumptions saved. Forecasts updated.", "success");
+          types = await api.get("/investments/types");
+          loadAssumptions(); load();
+        } catch (err) { fail(err); }
+      }) }, "Save"),
+      h("button", { class: "btn ghost", type: "button", onclick: (e) => busy(e.currentTarget, async () => {
+        if (!(await confirmDialog("Put inflation and every expected return back to the estimates?", { ok: "Use estimates" }))) return;
+        try {
+          await api.put("/investments/assumptions", { reset_inflation: true, rates: Object.fromEntries(a.rates.map((r) => [r.type, null])) });
+          toast("Back to the estimates.", "success");
+          types = await api.get("/investments/types");
+          loadAssumptions(); load();
+        } catch (err) { fail(err); }
+      }) }, "Use the estimates"))));
+}
+
 async function main() {
   me = await initShell();
   today = (await config()).today;
@@ -336,8 +388,9 @@ async function main() {
     h("div", { class: "card", id: "fcCard" }, h("div", { class: "card-head" }, h("h2", null, "🔮 Forecast"), h("span", { class: "row", style: { gap: ".5rem", flexWrap: "wrap" } }, yearsSel, ageBox)),
       h("div", { class: "chart-box tall" }, h("canvas", { id: "fcChart", role: "img", "aria-label": "Investment forecast with 95% range" })),
       h("div", { id: "fcText" })),
+    h("div", { id: "assumptions" }),
     h("div", { id: "list" }));
-  await load();
+  await Promise.all([load(), loadAssumptions()]);
 }
 
 run(main);

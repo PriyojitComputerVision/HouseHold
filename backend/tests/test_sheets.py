@@ -85,3 +85,18 @@ def test_sheets_outage_never_blocks_saving_and_retries(client):
     job = st["recent_jobs"][0]
     assert job["status"] == "QUEUED" and job["attempts"] == 1  # scheduled for retry with backoff
     assert admin.get("/api/v1/expenses").json()["total"] == 1
+
+
+def test_nightly_full_sync_once_per_ist_day(client):
+    from app.workers.runner import nightly_sheets_sync
+
+    fake = FakeSheetsClient()
+    admin = _setup(client, fake)
+    admin.post("/api/v1/expenses", json={"description": "Milk", "amount": "60", "category_id": _cat(admin),
+                                         "expense_date": today().isoformat()})
+    client.call(process_sheets_jobs)
+    assert client.call(nightly_sheets_sync) == 1
+    assert client.call(nightly_sheets_sync) == 0  # only once a day
+    client.call(process_sheets_jobs)
+    status = admin.get("/api/v1/google-sheets/status").json()
+    assert status["enabled"]

@@ -256,3 +256,32 @@ def test_fix_a_wrong_start_date_and_correct_or_clear_entries(client):
     r = admin.delete(f"{url}/transactions")
     assert r.status_code == 200 and r.json()["removed"] == 4
     assert admin.get(url).json()["transactions"] == []
+
+
+def test_admin_assumptions_and_inflation_adjusted_forecast(client):
+    admin = client.super_admin()
+    member = client.make_user(admin, "assumember")
+    t = today()
+    r = admin.post("/api/v1/investments", json={"name": "NPS", "type": "NPS", "start_date": fc.add_months(t, -12).isoformat(),
+                                                "opening_amount": "100000"})
+    assert r.status_code == 201, r.text
+    # Only admins see or change the assumptions; estimates are given for NPS and mutual funds.
+    assert member.get("/api/v1/investments/assumptions").status_code == 403
+    assert member.put("/api/v1/investments/assumptions", json={"inflation_pct": "3"}).status_code == 403
+    a = admin.get("/api/v1/investments/assumptions").json()
+    rates = {x["type"]: x for x in a["rates"]}
+    assert a["inflation_pct"] == 6.0 and rates["NPS"]["default_pct"] > 0 and rates["MUTUAL_FUND"]["default_pct"] > 0
+    before = admin.get("/api/v1/investments/forecast", params={"years": 10}).json()
+    a = admin.put("/api/v1/investments/assumptions", json={"inflation_pct": "5", "rates": {"NPS": "12"}}).json()
+    assert a["inflation_pct"] == 5.0 and {x["type"]: x for x in a["rates"]}["NPS"]["pct"] == 12.0
+    after = admin.get("/api/v1/investments/forecast", params={"years": 10}).json()
+    assert after["portfolio"][-1]["p50"] > before["portfolio"][-1]["p50"]  # higher expected return
+    last = after["portfolio"][-1]
+    assert after["inflation"]["pct"] == 5.0
+    assert abs(last["p50_real"] - last["p50"] / 1.05 ** 10) < 1
+    # Members get the plain forecast without the inflation-adjusted figures.
+    m = member.get("/api/v1/investments/forecast", params={"years": 10}).json()
+    assert m["inflation"] is None and "p50_real" not in m["portfolio"][-1]
+    assert admin.put("/api/v1/investments/assumptions", json={"inflation_pct": "99"}).status_code == 422
+    a = admin.put("/api/v1/investments/assumptions", json={"reset_inflation": True, "rates": {"NPS": None}}).json()
+    assert a["inflation_pct"] == 6.0 and not {x["type"]: x for x in a["rates"]}["NPS"]["custom"]

@@ -20,6 +20,7 @@ def monthly_panel(clean: pd.DataFrame, end_month: pd.Timestamp | None = None) ->
     frames = []
     for cid, grp in grouped.groupby("category_id"):
         months = pd.date_range(grp["month"].min(), end, freq="MS")
+        months = months[~months.isin(clean.attrs.get("ignored_months", []))]
         full = pd.DataFrame({"category_id": cid, "month": months})
         full = full.merge(grp, on=["category_id", "month"], how="left")
         full["amount"] = full["amount"].fillna(0.0)

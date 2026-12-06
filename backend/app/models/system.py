@@ -3,7 +3,19 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import (
+    Boolean,
+    Date,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base, JSONText, Money, TimestampMixin, UTCDateTime
@@ -103,6 +115,13 @@ class MLSettings(Base):
     scheduled_training_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     schedule_interval_days: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
     last_scheduled_run_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    # First month that counts for forecasts, training, tips and trend charts (earlier months are ignored).
+    history_start: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # Individual months an admin chose to ignore the same way: ["2026-03", ...]
+    ignored_months: Mapped[list | None] = mapped_column(JSONText, nullable=True)
+    # Admin assumptions: inflation (% a year) and expected yearly returns per investment type (overrides only).
+    inflation_pct: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
+    return_rates: Mapped[dict | None] = mapped_column(JSONText, nullable=True)
     updated_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 

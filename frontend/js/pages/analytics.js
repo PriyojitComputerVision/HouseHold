@@ -77,7 +77,7 @@ async function load() {
     h("tbody", null, dash.monthly.slice().reverse().map((m) => {
       const c = toNum(m.change_pct);
       return h("tr", null, h("td", { "data-label": "Month" }, m.label), h("td", { class: "num", "data-label": "Spent" }, money(m.amount)),
-        h("td", { class: `num ${c > 0 ? "delta-up" : c < 0 ? "delta-down" : ""}`, "data-label": "Change" }, c === null ? "—" : `${c > 0 ? "▲ +" : "▼ "}${c}%`));
+        h("td", { class: `num ${c > 0 ? "delta-up" : c < 0 ? "delta-down" : ""}`, "data-label": "Change" }, c === null ? h("span", { class: "muted" }, "No earlier data") : `${c > 0 ? "▲ +" : "▼ "}${c}%`));
     }))));
   renderWhatIf();
 }

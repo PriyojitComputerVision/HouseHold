@@ -169,9 +169,15 @@ async def dashboard(db: AsyncSession, household_id: int, f: Filters) -> dict:
             d = start + timedelta(days=i)
             daily.append({"date": d, "amount": v, "spike": bool(nonzero and len(nonzero) >= 5 and v > mean + 2 * sd)})
 
+    from app.ml.dataset import history_start, ignored_months
+
+    hs = await history_start(db, household_id)
+    skip = await ignored_months(db, household_id)
     monthly = []
     for i in range(11, -1, -1):
         y, m = add_months(t.year, t.month, -i)
+        if (hs and (y, m) < (hs.year, hs.month)) or (y, m) in skip:
+            continue  # months before "count from" and admin-ignored months are left out of the trend charts
         monthly.append({"year": y, "month": m, "label": f"{calendar.month_abbr[m]} {y}"})
     first = monthly[0]
     hist_rows = await load_rows(db, household_id, date(first["year"], first["month"], 1), m_end, f)
@@ -222,6 +228,8 @@ async def dashboard(db: AsyncSession, household_id: int, f: Filters) -> dict:
         "monthly": monthly,
         "category_comparison": comparison,
         "budget_vs_actual": budget,
+        "history_start": hs,
+        "ignored_months": sorted(f"{y}-{m:02d}" for y, m in skip),
     }
 
 

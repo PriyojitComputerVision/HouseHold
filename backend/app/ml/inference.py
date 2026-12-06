@@ -17,13 +17,14 @@ from decimal import Decimal
 
 import numpy as np
 import pandas as pd
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timeutils import add_months, month_label, today, utcnow
 from app.ml import data_validation, dataset, registry, training
 from app.ml.feature_engineering import build_features, feature_matrix
 from app.ml.preprocessing import extend_panel, monthly_panel
-from app.models import MLModel, MLPrediction
+from app.models import MLModel, MLPrediction, RecurringExpense
 
 log = logging.getLogger("app.ml")
 TWO = Decimal("0.01")
@@ -93,6 +94,22 @@ def _forecast_sync(tx: pd.DataFrame, t: date, budgets: dict, booster, model_cate
     return {"categories": out, "has_history": True, "current_actual": current_actual}
 
 
+async def scheduled_rest_of_month(db: AsyncSession, household_id: int, t: date) -> dict[int, float]:
+    """Recurring expenses (EMI, rent, salaries...) still due this month and not yet added, by category."""
+    from app.services.recurring_service import amount_on, upcoming_dates
+
+    month_end = date(t.year, t.month, calendar.monthrange(t.year, t.month)[1])
+    rules = await db.scalars(select(RecurringExpense).where(RecurringExpense.household_id == household_id,
+                                                            RecurringExpense.is_active.is_(True),
+                                                            RecurringExpense.auto_create.is_(True)))
+    out: dict[int, float] = {}
+    for r in rules:
+        due = sum(float(amount_on(r, d)) for d in upcoming_dates(r, month_end, limit=40))
+        if due:
+            out[r.category_id] = out.get(r.category_id, 0.0) + due
+    return out
+
+
 async def forecast(db: AsyncSession, household_id: int, persist: bool = True) -> dict:
     t = today()
     model: MLModel | None = await registry.published(db, household_id)
@@ -121,23 +138,28 @@ async def forecast(db: AsyncSession, household_id: int, persist: bool = True) ->
     days_in_month = calendar.monthrange(t.year, t.month)[1]
     elapsed = t.day
     w = elapsed / days_in_month
+    scheduled = await scheduled_rest_of_month(db, household_id, t)
     items = []
     tot = {"current_pred": 0.0, "current_actual": 0.0, "expected": 0.0, "next_pred": 0.0}
     for c in res["categories"]:
         cat = cats.get(c["category_id"])
         actual = c["current_actual"]
+        due = scheduled.get(c["category_id"], 0.0)
         run_rate = actual / elapsed * days_in_month if elapsed else actual
         if c["current_pred"] is None:
-            expected = run_rate
+            # No earlier months for this category: scaling a few days up to a month turns one-off
+            # payments (school fees, repairs) into huge numbers, so expect only what is spent plus what is due.
+            expected, basis = actual + due, "spent_and_scheduled"
         else:
-            # Blend: early in the month trust the forecast, later trust actual spending.
-            expected = max(actual, w * run_rate + (1 - w) * c["current_pred"])
+            # Blend: early in the month trust the forecast, later trust actual spending;
+            # never below what is spent plus recurring payments still due.
+            expected, basis = max(actual + due, w * run_rate + (1 - w) * c["current_pred"]), "forecast_blend"
         budget = budgets.get((c["category_id"], t.year, t.month))
         item = {
             "category_id": c["category_id"], "category": cat.name if cat else str(c["category_id"]),
             "icon": cat.icon if cat else "", "color": cat.color if cat else "",
             "current_month_forecast": _dec(c["current_pred"]), "actual_so_far": _dec(actual),
-            "expected_month_end": _dec(expected), "next_month_forecast": _dec(c["next_pred"]),
+            "expected_month_end": _dec(expected), "expected_basis": basis, "next_month_forecast": _dec(c["next_pred"]),
             "baseline_next_month": _dec(c["next_baseline"]), "budget": _dec(budget),
             "risk_level": risk_level(expected, actual, budget),
         }

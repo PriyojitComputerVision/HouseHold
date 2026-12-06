@@ -268,6 +268,7 @@ async function sheetsTab(box) {
     field("Spreadsheet", id),
     h("label", { class: "check" }, enabled, "Sync is on"),
     h("label", { class: "check" }, auto, "Update the sheet automatically after every change"),
+    h("p", { class: "hint" }, "When sync is on, the whole sheet is also refreshed every night at 12 AM IST (or at the next check if the server was asleep)."),
     h("label", { class: "check" }, allIn, "Keep one ‘All Expenses’ sheet with everything (with an auto-sum total)"),
     h("label", { class: "check" }, monthly, "Also keep one sheet per month"),
     h("div", { class: "row", style: { marginTop: "1rem" } },

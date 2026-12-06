@@ -58,6 +58,11 @@ def _investment_edit(ctx, r):
     return ctx.has(Perm.INVESTMENTS_MANAGE)
 
 
+def _household_admin(ctx, r):
+    """Household admins: which months count, inflation and expected-return assumptions."""
+    return _active(ctx) and _same_household(ctx, r) and ctx.has(Perm.USERS_MANAGE)
+
+
 def _notice_manage(ctx, r):
     """Household notices: notices.manage in that household. Notices for every
     household (household_id NULL) can only be managed by the Super Admin."""
@@ -132,6 +137,9 @@ POLICIES: dict[tuple[str, str], Policy] = {
     ("budget", "view"): _household_member,
     ("recurring", "view"): _household_member,
     ("analytics", "view"): _household_member,
+    ("history_start", "edit"): _household_admin,
+    ("finance_assumptions", "view"): _household_admin,
+    ("finance_assumptions", "edit"): _household_admin,
     ("prediction", "view"): _household_member,
     ("recommendation", "view"): _household_member,
     ("recommendation", "generate"): _household_member,

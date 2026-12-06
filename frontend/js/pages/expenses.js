@@ -135,7 +135,7 @@ async function loadSummary() {
   clear($("#summary"),
     h("div", { class: "grid cols-3" },
       h("div", { class: "stat" }, h("div", { class: "label" }, `Total for ${m.label}`), h("div", { class: "value" }, money(m.total)),
-        h("div", { class: "sub" }, `${m.count} entries · `, chg === null ? "no previous month" : h("span", { class: chg > 0 ? "delta-up" : "delta-down" }, `${chg > 0 ? "▲" : "▼"} ${Math.abs(chg)}% vs last month`))),
+        h("div", { class: "sub" }, `${m.count} entries · `, chg === null ? "Change detection from next month onwards" : h("span", { class: chg > 0 ? "delta-up" : "delta-down" }, `${chg > 0 ? "▲" : "▼"} ${Math.abs(chg)}% vs last month`))),
       h("div", { class: "stat" }, h("div", { class: "label" }, "Average entry / Median"), h("div", { class: "value" }, money(m.stats.average)),
         h("div", { class: "sub" }, `Median ${money(m.stats.median)} · Largest ${money(m.stats.max)}`)),
       h("div", { class: "stat" }, h("div", { class: "label" }, "Weekly totals"),

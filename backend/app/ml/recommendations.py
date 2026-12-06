@@ -30,11 +30,18 @@ async def _monthly_by_category(db: AsyncSession, household_id: int, months: int 
     t = today()
     sy, sm = add_months(t.year, t.month, -months)
     start = month_bounds(sy, sm)[0]
+    from app.ml.dataset import history_start, ignored_months
+
+    hs = await history_start(db, household_id)
+    if hs and hs > start:
+        start = hs
+    skip = await ignored_months(db, household_id)
     rows = await db.execute(select(Expense.category_id, Expense.expense_date, Expense.amount).where(
         Expense.household_id == household_id, Expense.deleted_at.is_(None), Expense.expense_date >= start))
     out: dict = defaultdict(lambda: Decimal(0))
     for cid, d, amt in rows:
-        out[(cid, d.year, d.month)] += amt
+        if (d.year, d.month) not in skip:
+            out[(cid, d.year, d.month)] += amt
     return out
 
 

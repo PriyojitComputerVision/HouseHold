@@ -67,6 +67,11 @@ On **Administration → Google Sheets**:
 
 From then on, every expense that is added, edited or deleted updates the sheet within a few seconds.
 
+**Nightly refresh:** while sync is on, the whole sheet is also rewritten once a day at **12 AM IST**,
+so it always matches the app even if an update was missed. The free Render plan sleeps when nobody
+uses the site; the nightly refresh then runs at the next check after the server wakes up (within an
+hour), still once per day.
+
 ## If something goes wrong
 
 | Message | Fix |

@@ -14,7 +14,7 @@ function stat(label, value, sub, extra) {
 }
 function delta(v, words) {
   const n = toNum(v);
-  if (n === null) return h("span", { class: "muted" }, "No earlier data to compare");
+  if (n === null) return h("span", { class: "muted" }, "No earlier data");
   return h("span", { class: n > 0 ? "delta-up" : n < 0 ? "delta-down" : "" }, `${signedPct(n)} ${words}`);
 }
 

@@ -82,6 +82,7 @@ def validate(tx: pd.DataFrame, today: date, inactive_category_names: set[str] | 
     rep.first_date = str(pd.to_datetime(clean["expense_date"]).min().date())
     rep.last_complete_month = last.strftime("%B %Y")
     all_months = pd.date_range(first, last, freq="MS")
+    all_months = all_months[~all_months.isin(tx.attrs.get("ignored_months", []))]  # admin-ignored months
     present = set(clean["month"].unique())
     rep.complete_months = len(all_months)
     rep.missing_months = [m.strftime("%B %Y") for m in all_months if m not in present]

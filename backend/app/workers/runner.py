@@ -82,6 +82,33 @@ async def birthday_reminders() -> int:
         return await birthday_service.send_reminders(db)
 
 
+async def nightly_sheets_sync() -> int:
+    """Every household with Google Sheets turned on gets one full sync per IST day, from 12 AM IST.
+    The worker checks every hour, so if the server was asleep at midnight it runs on the next check."""
+    from datetime import datetime, time
+
+    from app.core.timeutils import app_tz, today
+    from app.integrations.google_sheets.queue import enqueue
+    from app.models import GoogleSheetsConfig
+    from app.models.enums import SyncOp
+
+    midnight = datetime.combine(today(), time(0, 0), tzinfo=app_tz())
+    queued = 0
+    async with SessionLocal() as db:
+        cfgs = list(await db.scalars(select(GoogleSheetsConfig).where(GoogleSheetsConfig.enabled.is_(True),
+                                                                      GoogleSheetsConfig.spreadsheet_id.is_not(None))))
+        for cfg in cfgs:
+            done_today = await db.scalar(select(SheetsSyncJob.id).where(
+                SheetsSyncJob.household_id == cfg.household_id, SheetsSyncJob.operation == SyncOp.FULL_RESYNC,
+                SheetsSyncJob.created_at >= midnight).limit(1))
+            if done_today is None and await enqueue(db, cfg.household_id, SyncOp.FULL_RESYNC, force=True):
+                queued += 1
+        await db.commit()
+    if queued:
+        log.info("Nightly Google Sheets sync queued for %s household(s)", queued)
+    return queued
+
+
 async def schedule_training() -> int:
     """Queue scheduled training only if training AND scheduling are enabled."""
     created = 0
@@ -138,7 +165,7 @@ class Worker:
         if self._last_hourly is None or now - self._last_hourly >= timedelta(hours=1):
             self._last_hourly = now
             for name, fn in (("recurring", generate_recurring), ("schedule", schedule_training),
-                             ("birthdays", birthday_reminders)):
+                             ("birthdays", birthday_reminders), ("sheets-nightly", nightly_sheets_sync)):
                 try:
                     await fn()
                 except Exception:

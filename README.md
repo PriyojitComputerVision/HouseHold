@@ -18,21 +18,42 @@ while the app wakes up.
 - **Budgets:** monthly and per-category budgets, ±% adjustments with a live preview, copy last month,
   and alerts at 70 / 85 / 100 %.
 - **Recurring payments:** rent, bills and EMIs are added automatically on schedule.
+  - A new amount from an effective date (rent increase, new EMI, salary raise). Earlier payments keep
+    the old amount; optionally update the ones already added.
+  - Each amount shows when it applied, the change on the one before, and the overall change, average
+    yearly growth and total paid since the first date.
+  - Year-by-year recurring cost with the % change on the year before (admins also see it after inflation).
+  - The first date can be corrected later, keeping or redoing the expenses already added.
 - **Investments:** LIC, PPF, NPS, Mutual Fund, Shares, Bonds, FD, RD, EPF, SSY, Gold, Real estate.
   - Track contributions, withdrawals, income and valuations, with XIRR returns.
-  - 10-year forecast with a 95 % range (see [How the forecasts work](#how-the-forecasts-work)).
+  - Monthly, quarterly, half-yearly or yearly payments; past payments filled in from a total or the
+    regular amount; a wrong start date or single entry can be corrected later.
+  - Forecast for 5–30 years or until a chosen age, with a 95 % range
+    (see [How the forecasts work](#how-the-forecasts-work)).
+  - Admins set the inflation rate and the expected yearly return per type (estimates are given, e.g.
+    for NPS and mutual funds) and can view the forecast in today's money (inflation-adjusted).
 - **Analytics:**
   - Dashboard: where the money went, the last 12 months, day-by-day spikes, who paid and payment methods.
   - What-if sliders.
   - Reports in CSV, Excel or PDF.
 - **Forecast & tips:** next month's spending per category with a 95 % prediction interval, anomaly
   alerts and saving tips.
+  - Admins choose the month to **count from**: earlier months (for example before you started
+    recording properly) are ignored by forecasts, training, tips and the Home trend charts. The expenses
+    themselves are kept.
+  - "Expected this month" adds scheduled recurring payments still due, and does not stretch a few days
+    of one-off spending into a month for categories without history.
+- **Birthdays:** date of birth for everyone (required for new users; admins fill in missing ones and
+  can note the relationship: Father, Mother, Wife, Son, Daughter). Home lists upcoming birthdays with
+  an "Add to Google Calendar" link, and the family gets a reminder 7 days before.
 - **Notices:** admins post important messages for everyone (info / important / urgent, pinned,
   with start and end dates). Unread notices appear at the top of Home.
 - **Administration:**
   - Approve sign-ups, roles and fine-grained permissions.
   - Delete users, either keeping their records or removing them too.
   - Password help, categories, Google Sheets sync, an activity (audit) log, and ML model approval/rollback.
+  - Google Sheets: updated after every change and fully refreshed every night at 12 AM IST
+    (setup guide: [docs/google-sheets.md](docs/google-sheets.md)).
 - **Security:**
   - Access control: role- and attribute-based checks on every API, and per-household isolation.
   - Passwords and sessions: Argon2id passwords, HttpOnly cookie sessions with CSRF protection and lockouts.
@@ -44,6 +65,7 @@ while the app wakes up.
 - Members add, edit and delete **their own** records.
 - Only admins can delete users and those users' records.
 - Only the Super Admin manages admins, permissions and ML settings.
+- Only admins set the "count from" month, inflation and expected returns, and see inflation-adjusted figures.
 
 ## Run it locally (Windows, macOS or Linux)
 
@@ -184,6 +206,12 @@ All settings live in `.env`. Copy them from [.env.example](.env.example), which 
     bootstrap CI and the empirical coverage of the 95 % band.
   - The portfolio is simulated with 2000 correlated Monte-Carlo paths, giving a median plus a
     2.5 %–97.5 % range.
+- **Unknown rates and expected returns:** when no rate is entered (or there is little statement
+  history) a typical rate for the type is used and labelled as an assumption. Admins can replace any of
+  these estimates with their own on the Investments page.
+- **Inflation-adjusted (today's money):** a future amount divided by (1 + inflation)^years, so it can be
+  compared with today's prices. The default inflation estimate is 6 % a year; admins can change it.
+  Recurring-cost growth after inflation uses (1 + change) / (1 + inflation) − 1.
 
 CPU-heavy work (training, simulations) runs off the event loop. The whole API is async.
 

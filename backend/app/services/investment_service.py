@@ -17,9 +17,10 @@ from app.core.errors import NotFound, ValidationFailed
 from app.core.timeutils import today, utcnow
 from app.ml import investment_forecast as fc
 from app.models import Investment, InvestmentTransaction, InvestmentValuation, User
+from app.models.enums import Perm
 from app.models.investment import FIXED_RATE_TYPES, INVESTMENT_LABELS, InvestmentType
 from app.repositories import user_repository as users
-from app.services import abac_service, audit_service, notification_service
+from app.services import abac_service, audit_service, finance_settings, notification_service
 from app.services.abac_service import Resource
 from app.services.rbac_service import AuthContext
 
@@ -54,8 +55,9 @@ def _validate(data: dict) -> None:
         raise ValidationFailed("Maturity date must be after the start date.")
 
 
-def to_holding(inv: Investment) -> fc.Holding:
+def to_holding(inv: Investment, rates: dict[str, float] | None = None) -> fc.Holding:
     return fc.Holding(
+        assumed_growth_pct=(rates or {}).get(inv.type),
         id=inv.id, name=inv.name, type=inv.type, start_date=inv.start_date, maturity_date=inv.maturity_date,
         rate=float(inv.interest_rate) if inv.interest_rate is not None else None, compounding=inv.compounding,
         contribution=float(inv.contribution_amount or 0), contribution_frequency=inv.contribution_frequency,
@@ -101,14 +103,17 @@ async def list_investments(db: AsyncSession, ctx: AuthContext, include_closed: b
 
 async def list_out(db: AsyncSession, ctx: AuthContext, include_closed: bool = False) -> list[dict]:
     rows = await list_investments(db, ctx, include_closed)
-    sums = await fc.summary_async([to_holding(i) for i in rows], today())
+    rates = await finance_settings.custom_rates(db, ctx.household_id)
+    sums = await fc.summary_async([to_holding(i, rates) for i in rows], today())
     names = await _names(db, ctx.household_id)
     return [to_out(i, ctx, s, names) for i, s in zip(rows, sums, strict=True)]
 
 
 async def get_out(db: AsyncSession, ctx: AuthContext, inv_id: int) -> dict:
     inv = await _get(db, ctx, inv_id, "view")
-    return to_out(inv, ctx, names=await _names(db, ctx.household_id), detailed=True)
+    rates = await finance_settings.custom_rates(db, ctx.household_id)
+    return to_out(inv, ctx, fc.summary(to_holding(inv, rates), today()), names=await _names(db, ctx.household_id),
+                  detailed=True)
 
 
 MAX_FILLED_PAYMENTS = 1200
@@ -329,7 +334,7 @@ async def delete_valuation(db: AsyncSession, ctx: AuthContext, val_id: int, ip: 
 
 async def portfolio(db: AsyncSession, ctx: AuthContext) -> dict:
     rows = await list_investments(db, ctx, include_closed=True)
-    holdings = [to_holding(i) for i in rows]
+    holdings = [to_holding(i, await finance_settings.custom_rates(db, ctx.household_id)) for i in rows]
     t = today()
     sums = await fc.summary_async(holdings, t)
     by_type: dict = defaultdict(lambda: {"current_value": 0.0, "contributed": 0.0, "gain": 0.0, "count": 0})
@@ -392,12 +397,27 @@ async def forecast(db: AsyncSession, ctx: AuthContext, years: int | None, until_
         age_info = {"current_age": age_now, "until_age": until_age, "target_date": target.isoformat(),
                     "years": years, "capped": fc.months_between(t, target) / 12 > MAX_FORECAST_YEARS}
     rows = await list_investments(db, ctx, include_closed=False)
-    out = await fc.forecast_portfolio_async([to_holding(i) for i in rows], today(), years or 10)
+    rates = await finance_settings.custom_rates(db, ctx.household_id)
+    out = await fc.forecast_portfolio_async([to_holding(i, rates) for i in rows], today(), years or 10)
     out["age"] = age_info
+    if ctx.has(Perm.USERS_MANAGE):
+        # Admins also see every figure in today's money (inflation-adjusted).
+        infl = await finance_settings.inflation_pct(db, ctx.household_id)
+        out["inflation"] = {"pct": infl, "note": f"In today's money: future amounts divided by (1 + {infl:g}%) for "
+                                                 "every year ahead, so you can compare them with today's prices."}
+        for p in out["portfolio"]:
+            for k in ("p2_5", "p50", "p97_5", "planned_contributions"):
+                p[f"{k}_real"] = round(finance_settings.real_value(p[k], p["year"], infl), 2)
+        for x in out["holdings"]:
+            end = x["projection"][-1]
+            for k in ("p2_5", "p50", "p97_5"):
+                end[f"{k}_real"] = round(finance_settings.real_value(end[k], end["year"], infl), 2)
+    else:
+        out["inflation"] = None
     return out
 
 
-def types_catalog() -> list[dict]:
+def types_catalog(rates: dict[str, float] | None = None) -> list[dict]:
     return [{"code": t.value, "label": INVESTMENT_LABELS[t][0], "icon": INVESTMENT_LABELS[t][1],
              "kind": "fixed" if t in FIXED_RATE_TYPES else "market",
-             "typical_rate": fc.TYPICAL_RATES.get(t.value)} for t in InvestmentType]
+             "typical_rate": (rates or {}).get(t.value, fc.TYPICAL_RATES.get(t.value))} for t in InvestmentType]
