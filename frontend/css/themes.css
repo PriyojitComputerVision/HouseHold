@@ -1,0 +1,64 @@
+/* Colour themes. Light is default; dark and high-contrast are chosen in the header. */
+:root {
+  --zoom: 1;
+  --bg: #f4f6fb;
+  --surface: #ffffff;
+  --surface-2: #eef1f8;
+  --text: #1b2333;
+  --muted: #5b6579;
+  --border: #d5dbe7;
+  --primary: #1f6feb;
+  --primary-ink: #ffffff;
+  --primary-soft: #e3edff;
+  --success: #17803d;
+  --success-soft: #e3f6ea;
+  --warning: #a35c00;
+  --warning-soft: #fff3dc;
+  --danger: #c4282d;
+  --danger-soft: #fde7e8;
+  --focus: #ffb703;
+  --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 2px 8px rgba(16, 24, 40, .06);
+  --chart-grid: rgba(27, 35, 51, .08);
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg: #0f141d;
+  --surface: #171e2b;
+  --surface-2: #1f2838;
+  --text: #e7ecf5;
+  --muted: #9aa6bb;
+  --border: #2d384c;
+  --primary: #5b9dff;
+  --primary-ink: #08101e;
+  --primary-soft: #1c2d4a;
+  --success: #4cc77a;
+  --success-soft: #173325;
+  --warning: #f0b04a;
+  --warning-soft: #3a2c12;
+  --danger: #ff7a7f;
+  --danger-soft: #3d1c1f;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .4);
+  --chart-grid: rgba(231, 236, 245, .1);
+  color-scheme: dark;
+}
+
+[data-theme="contrast"] {
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f0f0f0;
+  --text: #000000;
+  --muted: #222222;
+  --border: #000000;
+  --primary: #0040c1;
+  --primary-ink: #ffffff;
+  --primary-soft: #dfe8ff;
+  --success: #00602a;
+  --success-soft: #dcf5e4;
+  --warning: #6b3d00;
+  --warning-soft: #fff0cc;
+  --danger: #a00000;
+  --danger-soft: #ffe0e0;
+  --shadow: none;
+  --chart-grid: rgba(0, 0, 0, .2);
+}

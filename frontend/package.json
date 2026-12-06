@@ -1,0 +1,7 @@
+{
+  "name": "household-expenses-frontend",
+  "private": true,
+  "type": "module",
+  "description": "Vanilla JS frontend. No build step and no runtime dependencies; this file only enables ES-module unit tests.",
+  "scripts": { "test": "node --test tests/*.test.mjs" }
+}

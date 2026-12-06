@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Secrets - NEVER commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+service-account*.json
+google-credentials*.json
+credentials*.json
+client_secret*.json
+
+# Private data: receipts, model artifacts, backups, logs, database dumps
+storage/*
+!storage/.gitkeep
+*.dump
+*.sql.gz
+*.db
+*.sqlite3
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local notes for AI coding assistants (kept out of the repository)
+CLAUDE.md
+
+# Front-end tooling
+frontend/node_modules/

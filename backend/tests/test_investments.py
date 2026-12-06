@@ -1,0 +1,161 @@
+"""Investments: valuation maths, XIRR, model selection with backtests and 95% intervals,
+API CRUD, encryption of policy numbers, and record-level ABAC."""
+
+from __future__ import annotations
+
+import math
+from datetime import date, timedelta
+
+import numpy as np
+
+from app.core.timeutils import today
+from app.ml import investment_forecast as fc
+
+
+# ------------------------------------------------------------------ pure maths
+def test_fixed_deposit_compound_interest_matches_formula():
+    start = date(2024, 1, 1)
+    t = date(2026, 1, 1)
+    h = fc.Holding(id=1, name="FD", type="FD", start_date=start, rate=7.0, compounding="QUARTERLY",
+                   flows=[(start, "CONTRIBUTION", 100000.0)])
+    value, basis = fc.current_value(h, t)
+    expected = 100000 * (1 + 0.07 / 4) ** 8
+    assert abs(value - expected) < 1.0 and "7.00%" in basis
+
+
+def test_xirr_simple_and_degenerate():
+    flows = [(date(2025, 1, 1), -1000.0), (date(2026, 1, 1), 1100.0)]
+    assert abs(fc.xirr(flows) - 10.0) < 0.1
+    assert fc.xirr([(date(2025, 1, 1), -1000.0)]) is None
+
+
+def test_future_contributions_stop_at_maturity():
+    t = date(2026, 12, 6)
+    h = fc.Holding(id=1, name="PPF", type="PPF", start_date=date(2020, 4, 5), maturity_date=date(2027, 4, 5),
+                   rate=7.1, contribution=12500, contribution_frequency="MONTHLY")
+    c = fc.future_contributions(h, t, 24)
+    assert c.sum() == 12500 * 4  # Jan..Apr 2027 only
+
+
+def test_contracted_rate_has_single_path_and_administered_has_band():
+    t = today()
+    fd = fc.Holding(id=1, name="FD", type="FD", start_date=t - timedelta(days=30), rate=7.0,
+                    flows=[(t - timedelta(days=30), "CONTRIBUTION", 50000.0)])
+    ppf = fc.Holding(id=2, name="PPF", type="PPF", start_date=t - timedelta(days=30), rate=7.1,
+                     flows=[(t - timedelta(days=30), "CONTRIBUTION", 50000.0)])
+    out = fc.forecast_portfolio([fd, ppf], t, years=5)
+    fd_p = out["holdings"][0]["projection"][-1]
+    ppf_p = out["holdings"][1]["projection"][-1]
+    assert abs(fd_p["p2_5"] - fd_p["p97_5"]) < 0.01            # contracted: no band
+    assert ppf_p["p2_5"] < ppf_p["p50"] < ppf_p["p97_5"]        # ±1 point rate band
+    assert out["interval_level"] == 0.95
+
+
+def _market_history(drift_month: float, months: int = 36, seed: int = 3):
+    rng = np.random.default_rng(seed)
+    t = today()
+    start = fc.add_months(t, -months)
+    v = 100000.0
+    vals = [(start, v)]
+    for k in range(1, months + 1):
+        v *= math.exp(drift_month + 0.03 * rng.standard_normal())
+        vals.append((fc.add_months(start, k), v))
+    return fc.Holding(id=9, name="Index fund", type="MUTUAL_FUND", start_date=start,
+                      flows=[(start, "CONTRIBUTION", 100000.0)], valuations=vals)
+
+
+def test_market_model_backtests_against_baseline_with_ci_and_coverage():
+    h = _market_history(0.012)  # ~15% a year
+    plan = fc.plan_for(h, today())
+    bt = plan.details["backtest"]
+    assert bt and bt["periods"] >= 30
+    assert bt["model_mae_ci95"][0] <= bt["model_mae"] <= bt["model_mae_ci95"][1]
+    assert 70 <= bt["interval_coverage_95"] <= 100
+    assert plan.method.startswith("Learned drift") == (bt["winner"] == "learned_drift")
+    out = fc.forecast_portfolio([h], today(), years=3)
+    p = out["holdings"][0]["projection"][-1]
+    assert p["p2_5"] < p["p50"] < p["p97_5"]
+
+
+def test_no_history_uses_labelled_assumption():
+    t = today()
+    h = fc.Holding(id=1, name="Shares", type="SHARES", start_date=t, flows=[(t, "CONTRIBUTION", 10000.0)])
+    plan = fc.plan_for(h, t)
+    assert "long-run assumption" in plan.note and plan.details["weight_on_your_data"] == 0.0
+
+
+# ------------------------------------------------------------------ API
+def _body(**kw):
+    t = today()
+    base = {"name": "LIC Jeevan Anand", "type": "LIC", "start_date": (t - timedelta(days=400)).isoformat(),
+            "maturity_date": (t + timedelta(days=3650)).isoformat(), "reference": "POL-123456789",
+            "contribution_amount": "25000.00", "contribution_frequency": "YEARLY", "opening_amount": "25000.00",
+            "sum_assured": "500000.00"}
+    base.update(kw)
+    return base
+
+
+def test_investment_crud_portfolio_forecast_and_encryption(client):
+    admin = client.super_admin()
+    r = admin.post("/api/v1/investments", json=_body())
+    assert r.status_code == 201, r.text
+    inv = r.json()
+    assert inv["reference"] == "POL-123456789" and inv["summary"]["contributed"] == 25000.0
+    # Stored encrypted, never in plain text.
+    async def raw():
+        from sqlalchemy import text
+
+        from app.database.session import SessionLocal
+        async with SessionLocal() as db:
+            return await db.scalar(text("SELECT reference_ciphertext FROM investments WHERE id = :i"), {"i": inv["id"]})
+    stored = client.call(raw)
+    assert stored.startswith("v1:") and "123456789" not in stored
+
+    t = today()
+    for typ, name in (("PPF", "PPF"), ("NPS", "NPS Tier 1"), ("MUTUAL_FUND", "Nifty index SIP"),
+                      ("SHARES", "Shares"), ("BONDS", "RBI bond")):
+        body = {"name": name, "type": typ, "start_date": (t - timedelta(days=200)).isoformat(),
+                "opening_amount": "10000.00"}
+        if typ in ("PPF", "BONDS"):
+            body["interest_rate"] = "7.1" if typ == "PPF" else "8.05"
+        assert admin.post("/api/v1/investments", json=body).status_code == 201
+    mf = next(i for i in admin.get("/api/v1/investments").json() if i["type"] == "MUTUAL_FUND")
+    assert admin.put(f"/api/v1/investments/{mf['id']}/valuations",
+                     json={"as_of": t.isoformat(), "value": "11500.00"}).status_code == 200
+    r = admin.post(f"/api/v1/investments/{mf['id']}/transactions",
+                   json={"txn_date": t.isoformat(), "kind": "CONTRIBUTION", "amount": "5000.00"})
+    assert r.status_code == 201 and r.json()["summary"]["contributed"] == 15000.0
+    assert admin.post(f"/api/v1/investments/{mf['id']}/transactions",
+                      json={"txn_date": (t + timedelta(days=5)).isoformat(), "kind": "CONTRIBUTION", "amount": "1"}).status_code == 422
+
+    pf = admin.get("/api/v1/investments/portfolio").json()
+    assert pf["count"] == 6 and pf["current_value"] > 0 and {b["type"] for b in pf["by_type"]} >= {"LIC", "PPF", "NPS"}
+    assert any(u["kind"] == "contribution" or u["kind"] == "maturity" for u in pf["upcoming"]) or pf["upcoming"] == []
+    f = admin.get("/api/v1/investments/forecast", params={"years": 5}).json()
+    assert f["interval_level"] == 0.95 and len(f["portfolio"]) == 6
+    last = f["portfolio"][-1]
+    assert last["p2_5"] <= last["p50"] <= last["p97_5"]
+    assert {h["method"] for h in f["holdings"]}  # each holding explains its method
+
+    assert admin.delete(f"/api/v1/investments/{inv['id']}").status_code == 200
+    assert admin.get(f"/api/v1/investments/{inv['id']}").status_code == 404
+
+
+def test_investment_record_level_abac(client):
+    admin = client.super_admin()
+    alice = client.make_user(admin, "inv_alice")
+    bob = client.make_user(admin, "inv_bob")
+    inv = alice.post("/api/v1/investments", json=_body(name="Alice PPF", type="PPF", interest_rate="7.1")).json()
+    assert inv["can_edit"] is True
+    # Same household can see, but only the owner (or investments.manage) can change it.
+    assert bob.get(f"/api/v1/investments/{inv['id']}").json()["can_edit"] is False
+    assert bob.patch(f"/api/v1/investments/{inv['id']}", json={"name": "x"}).status_code == 403
+    assert bob.put(f"/api/v1/investments/{inv['id']}/valuations", json={"as_of": today().isoformat(), "value": "1"}).status_code == 403
+    assert admin.patch(f"/api/v1/investments/{inv['id']}", json={"notes": "checked"}).status_code == 200
+    # Another household cannot even see it.
+    hh2 = admin.post("/api/v1/households", json={"name": "Elsewhere"}).json()["id"]
+    outsider = client.make_user(admin, "inv_out", household_id=hh2)
+    assert outsider.get(f"/api/v1/investments/{inv['id']}").status_code == 404
+    assert outsider.get("/api/v1/investments").json() == []
+    # Admins are notified when an investment is added.
+    assert any(n["type"] == "investment.added" for n in admin.get("/api/v1/notifications").json()["items"])

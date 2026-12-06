@@ -1,0 +1,73 @@
+[project]
+name = "household"
+version = "1.0.0"
+description = "Household expense tracker with LightGBM-powered financial analytics"
+license = "Apache-2.0"
+requires-python = "==3.14.5"
+dependencies = [
+    "fastapi>=0.165",
+    "uvicorn[standard]>=0.55",
+    "sqlalchemy[asyncio]>=2.1",
+    "alembic>=1.16",
+    "pydantic>=2.14",
+    "pydantic-settings>=2.16",
+    "email-validator>=2.2",
+    "argon2-cffi>=25.1",
+    "pyjwt>=2.15",
+    "python-multipart>=0.0.34",
+    "google-auth>=2.40",
+    "requests>=2.32",
+    "pandas>=3.1",
+    "numpy>=2.5",
+    "lightgbm>=4.7",
+    "scikit-learn>=1.9",
+    "shap>=0.54",
+    "reportlab>=5.1",
+    "openpyxl>=3.1",
+    "tzdata>=2026.6",
+    "httpx>=0.29.0",
+    "cryptography>=51.0.1",
+    "asyncpg>=0.32.0",
+    "boto3>=1.44.19",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2",
+    "ruff>=0.14",
+    "bandit>=1.8",
+    "pip-audit>=2.9",
+]
+
+[project.scripts]
+household = "app.serve:main"
+household-admin = "app.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "app"
+module-root = ""
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning", "ignore::UserWarning"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py314"
+extend-exclude = ["migrations/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S"]
+ignore = ["S101", "B008", "E501", "S311", "B904", "UP042"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S105", "S106", "S108"]
+
+[tool.bandit]
+exclude_dirs = ["tests", ".venv", "migrations"]
+skips = ["B101"]

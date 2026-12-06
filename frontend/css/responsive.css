@@ -1,0 +1,89 @@
+/* Mobile-first adjustments: on phones the side menu becomes a bottom bar + slide-out menu. */
+@media (max-width: 1100px) {
+  .grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 860px) {
+  .sidenav {
+    position: fixed; left: 0; top: 0; height: 100vh; z-index: 60; transform: translateX(-105%);
+    transition: transform .2s ease; box-shadow: 0 0 40px rgba(0,0,0,.3); width: 17rem;
+  }
+  body.menu-open .sidenav { transform: none; }
+  body.menu-open::after { content: ""; position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 55; }
+  .grid.cols-2, .grid.cols-3 { grid-template-columns: minmax(0, 1fr); }
+  main.content { padding: .8rem .7rem 6.5rem; }
+  .bottomnav {
+    display: flex; position: fixed; bottom: 0; left: 0; right: 0; z-index: 30;
+    background: var(--surface); border-top: 1px solid var(--border); padding: .25rem .2rem calc(.25rem + env(safe-area-inset-bottom));
+  }
+  .bottomnav a {
+    flex: 1; display: flex; flex-direction: column; align-items: center; text-decoration: none; color: var(--muted);
+    font-size: .72rem; padding: .25rem 0; min-height: 3rem; justify-content: center;
+  }
+  .bottomnav a .ico { font-size: 1.3rem; }
+  .bottomnav a[aria-current="page"] { color: var(--primary); font-weight: 700; }
+  .bottomnav a.add .ico { background: var(--primary); color: var(--primary-ink); border-radius: 999px; width: 2.6rem; height: 2.6rem; display: grid; place-items: center; margin-top: -1rem; box-shadow: var(--shadow); }
+  #toasts { bottom: 5rem; }
+  .whatif-row { grid-template-columns: 1fr 4.5rem; }
+  .whatif-row input[type=range] { grid-column: 1 / -1; order: 3; }
+  .hide-sm { display: none !important; }
+  .chart-box { height: 15rem; }
+}
+
+@media (min-width: 861px) {
+  .menu-toggle { display: none !important; }
+}
+
+@media (max-width: 520px) {
+  .grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat .value { font-size: 1.25rem; }
+  .topbar .brand { font-size: 1rem; }
+  .zoom output { display: none; }
+}
+
+@media print {
+  .topbar, .sidenav, .bottomnav, .no-print, #toasts { display: none !important; }
+  main.content { padding: 0; max-width: none; }
+  .card { box-shadow: none; break-inside: avoid; }
+  body { background: #fff; color: #000; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
+
+/* ---------- elder-friendly + zoom-safe phone layout ----------
+   Base text is 18px on phones; every tap target is at least 3rem (~54px).
+   At 150% zoom the header wraps instead of overflowing, and wide tables turn into cards. */
+@media (max-width: 860px) {
+  html { font-size: calc(18px * var(--zoom)); }
+  .btn, .chip, input[type=text], input[type=password], input[type=email], input[type=number], input[type=date],
+  input[type=search], input[type=tel], input[type=url], input[type=month], select { min-height: 3rem; }
+  .btn.small { min-height: 2.6rem; }
+  .topbar { flex-wrap: wrap; row-gap: .3rem; }
+  .topbar .brand { flex: 1 1 auto; }
+  .page-head .btn { flex: 1 1 auto; }
+  .page-head h1 { flex: 1 1 100%; }
+  dialog .dlg-foot .btn { flex: 1 1 auto; }
+
+  /* Tables marked .cards-sm become one card per row on phones (no sideways scrolling). */
+  table.cards-sm thead { display: none; }
+  table.cards-sm, table.cards-sm tbody, table.cards-sm tr, table.cards-sm td, table.cards-sm tfoot { display: block; width: 100%; }
+  table.cards-sm tr { border-bottom: 2px solid var(--border); padding: .5rem .3rem; }
+  table.cards-sm td { border: 0; padding: .2rem .4rem; display: flex; justify-content: space-between; gap: 1rem; text-align: right; }
+  table.cards-sm td::before { content: attr(data-label); font-weight: 600; color: var(--muted); text-align: left; }
+  table.cards-sm td[data-label=""]::before { content: none; }
+  table.cards-sm td.num { white-space: normal; }
+  table.cards-sm tr.day-total td { background: transparent; }
+  table.cards-sm tr.day-total { background: var(--surface-2); }
+}
+
+/* Large zoom on small screens: stack every grid into one column. */
+@media (max-width: 600px) {
+  .zoom-large .grid.cols-4, .zoom-large .grid.cols-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Never shrink text below readable size, even at 80% zoom. */
+small, .muted, .hint, th { font-size: max(.85rem, 14px); }

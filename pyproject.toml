@@ -1,0 +1,19 @@
+# uv workspace root: lets you run `uv run household` from the project folder.
+# The application package itself lives in backend/ (see backend/pyproject.toml).
+[project]
+name = "household-workspace"
+version = "1.0.0"
+requires-python = "==3.14.5"
+dependencies = ["household"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+household = { workspace = true }
+
+[tool.uv.workspace]
+members = ["backend"]
+
+[dependency-groups]
+dev = ["pytest>=9.2", "ruff>=0.14", "bandit>=1.8", "pip-audit>=2.9"]

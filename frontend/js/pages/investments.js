@@ -1,0 +1,256 @@
+// Investments: LIC, PPF, NPS, mutual funds, shares, bonds, FD/RD, EPF, SSY, gold, property.
+// Portfolio totals, gain and XIRR, allocation, holdings you can add/edit/delete (your own;
+// admins any), cash-flow entries, value updates and a forecast with 95% ranges.
+import { api, config } from "../api.js";
+import { evaluate } from "../calc.js";
+import { doughnut, upsert } from "../charts.js";
+import { initShell, run } from "../shell.js";
+import {
+  $, busy, clear, confirmDialog, dialog, errorText, field, fmtDate, h, money, pct, pill, select, toast, toNum,
+} from "../ui.js";
+
+let me;
+let types = [];
+let members = [];
+let today = "";
+let years = 10;
+
+const FREQ = [["NONE", "No regular payment"], ["MONTHLY", "Every month"], ["QUARTERLY", "Every 3 months"], ["HALF_YEARLY", "Every 6 months"], ["YEARLY", "Every year"]];
+const COMP = [["YEARLY", "Yearly"], ["HALF_YEARLY", "Half-yearly"], ["QUARTERLY", "Quarterly"], ["MONTHLY", "Monthly"]];
+const KINDS = [["CONTRIBUTION", "Money put in"], ["WITHDRAWAL", "Money taken out"], ["INCOME", "Dividend / interest received"], ["FEE", "Charges"]];
+const typeInfo = (code) => types.find((t) => t.code === code) || { label: code, icon: "💼", kind: "market" };
+const amt = (input) => { const v = evaluate(input.value); return v === null ? null : v.toFixed(2); };
+const fail = (e) => toast(errorText(e), "error", 7000);
+
+function gainSpan(v, p) {
+  const n = toNum(v);
+  if (n === null) return "—";
+  return h("span", { class: n >= 0 ? "delta-down" : "delta-up" }, `${n >= 0 ? "▲ +" : "▼ "}${money(Math.abs(n))}${p !== null && p !== undefined ? ` (${pct(p)})` : ""}`);
+}
+
+// ------------------------------------------------------------------ add / edit form
+function investmentForm(inv) {
+  const t = h("select", { name: "type" }, types.map((x) => h("option", { value: x.code, selected: inv ? inv.type === x.code : x.code === "MUTUAL_FUND" }, `${x.icon} ${x.label}`)));
+  const f = {
+    name: h("input", { type: "text", maxlength: "120", value: inv ? inv.name : "", placeholder: "e.g. LIC Jeevan Anand, SBI PPF, Nifty 50 SIP" }),
+    institution: h("input", { type: "text", maxlength: "120", value: inv ? inv.institution || "" : "", placeholder: "Bank, AMC, broker, LIC branch" }),
+    reference: h("input", { type: "text", maxlength: "60", value: inv ? inv.reference || "" : "", autocomplete: "off" }),
+    start_date: h("input", { type: "date", value: inv ? inv.start_date : today }),
+    maturity_date: h("input", { type: "date", value: inv && inv.maturity_date ? inv.maturity_date : "" }),
+    interest_rate: h("input", { type: "number", step: "0.01", min: "0", max: "50", value: inv && inv.interest_rate !== null ? toNum(inv.interest_rate) : "", inputmode: "decimal" }),
+    compounding: select("compounding", COMP, inv ? inv.compounding : "YEARLY"),
+    contribution_amount: h("input", { type: "text", inputmode: "decimal", value: inv && inv.contribution_amount ? toNum(inv.contribution_amount) : "" }),
+    contribution_frequency: select("contribution_frequency", FREQ, inv ? inv.contribution_frequency : "NONE"),
+    sum_assured: h("input", { type: "text", inputmode: "decimal", value: inv && inv.sum_assured ? toNum(inv.sum_assured) : "" }),
+    expected_maturity_value: h("input", { type: "text", inputmode: "decimal", value: inv && inv.expected_maturity_value ? toNum(inv.expected_maturity_value) : "" }),
+    owner_id: select("owner_id", members.map((m) => [m.id, m.full_name]), inv ? inv.owner_id : me.id),
+    notes: h("textarea", { maxlength: "1000" }, inv ? inv.notes || "" : ""),
+    opening_amount: h("input", { type: "text", inputmode: "decimal", placeholder: "Amount invested at the start" }),
+    current_value: h("input", { type: "text", inputmode: "decimal", placeholder: "Today's value, if you know it" }),
+  };
+  const rateBox = h("div", { class: "grid cols-2" }, field("Interest rate (% a year)", f.interest_rate, "PPF, FD, RD, EPF, SSY, bonds. For LIC you may leave it empty."), field("Interest added", f.compounding));
+  const licBox = h("div", { class: "grid cols-2" }, field("Sum assured (₹)", f.sum_assured), field("Expected maturity amount (₹, optional)", f.expected_maturity_value));
+  const sync = () => {
+    const k = typeInfo(t.value);
+    rateBox.hidden = k.kind !== "fixed";
+    licBox.hidden = t.value !== "LIC";
+  };
+  t.addEventListener("change", sync);
+  sync();
+  const body = h("div", null,
+    field("Type", t), field("Name", f.name),
+    h("div", { class: "grid cols-2" }, field("Where (institution)", f.institution), field("Policy / folio / account no.", f.reference, "Stored encrypted.")),
+    h("div", { class: "grid cols-2" }, field("Start date", f.start_date), field("Maturity date (if any)", f.maturity_date)),
+    inv ? null : h("div", { class: "grid cols-2" }, field("Amount invested at start (₹)", f.opening_amount), field("Value today (₹, optional)", f.current_value)),
+    rateBox, licBox,
+    h("div", { class: "grid cols-2" }, field("Regular payment (SIP / premium / deposit) ₹", f.contribution_amount), field("How often", f.contribution_frequency)),
+    field("Belongs to", f.owner_id), field("Notes", f.notes));
+  const value = () => {
+    const out = {
+      name: f.name.value.trim(), type: t.value, institution: f.institution.value.trim() || null, reference: f.reference.value.trim() || null,
+      start_date: f.start_date.value, maturity_date: f.maturity_date.value || null,
+      interest_rate: rateBox.hidden || f.interest_rate.value === "" ? null : String(f.interest_rate.value),
+      compounding: f.compounding.value, contribution_amount: amt(f.contribution_amount), contribution_frequency: f.contribution_frequency.value,
+      sum_assured: licBox.hidden ? null : amt(f.sum_assured), expected_maturity_value: licBox.hidden ? null : amt(f.expected_maturity_value),
+      owner_id: +f.owner_id.value, notes: f.notes.value.trim() || null,
+    };
+    if (!inv) { out.opening_amount = amt(f.opening_amount); out.current_value = amt(f.current_value); }
+    return out;
+  };
+  return { body, value };
+}
+
+function edit(inv) {
+  const form = investmentForm(inv);
+  dialog({
+    title: inv ? `Change ${inv.name}` : "Add an investment", body: form.body,
+    actions: [{ label: "Cancel" }, { label: "Save", kind: "primary", handler: async () => {
+      const v = form.value();
+      if (!v.name || !v.start_date) { toast("Please give a name and a start date.", "error"); return false; }
+      try {
+        if (inv) await api.patch(`/investments/${inv.id}`, v); else await api.post("/investments", v);
+        toast("Saved.", "success");
+        load();
+      } catch (e) { fail(e); return false; }
+    } }],
+  });
+}
+
+// ------------------------------------------------------------------ detail
+async function detail(id) {
+  let inv;
+  try { inv = await api.get(`/investments/${id}`); } catch (e) { return fail(e); }
+  const s = inv.summary;
+  const tDate = h("input", { type: "date", value: today, max: today, "aria-label": "Date" });
+  const tKind = select("kind", KINDS, "CONTRIBUTION", { "aria-label": "Type of entry" });
+  const tAmt = h("input", { type: "text", inputmode: "decimal", placeholder: "Amount ₹", "aria-label": "Amount" });
+  const vDate = h("input", { type: "date", value: today, max: today, "aria-label": "Valuation date" });
+  const vAmt = h("input", { type: "text", inputmode: "decimal", placeholder: "Value ₹", "aria-label": "Value" });
+  const reopen = () => { d.close(); detail(id); load(); };
+
+  const body = h("div", { class: "stack" },
+    h("div", { class: "row" }, pill(inv.type_label, inv.kind === "fixed" ? "ok" : "warning"), inv.is_active ? null : pill("closed", "danger"),
+      h("span", { class: "muted" }, [inv.institution, inv.reference ? `No. ${inv.reference}` : null, inv.owner_name].filter(Boolean).join(" · "))),
+    h("div", { class: "grid cols-2" },
+      h("div", { class: "stat" }, h("div", { class: "label" }, "Value now"), h("div", { class: "value" }, money(s.current_value)), h("div", { class: "sub" }, s.value_basis)),
+      h("div", { class: "stat" }, h("div", { class: "label" }, "Gain"), h("div", { class: "value" }, gainSpan(s.gain, s.gain_pct)),
+        h("div", { class: "sub" }, `Put in ${money(s.contributed)} · XIRR ${s.xirr_pct === null ? "—" : pct(s.xirr_pct)}`))),
+    h("dl", { class: "kv" },
+      h("dt", null, "Started"), h("dd", null, fmtDate(inv.start_date)), h("dt", null, "Matures"), h("dd", null, fmtDate(inv.maturity_date)),
+      h("dt", null, "Rate"), h("dd", null, inv.interest_rate !== null ? `${toNum(inv.interest_rate)}% a year` : "—"),
+      h("dt", null, "Regular payment"), h("dd", null, inv.contribution_amount ? `${money(inv.contribution_amount)} · ${FREQ.find((f) => f[0] === inv.contribution_frequency)?.[1]}` : "—"),
+      inv.sum_assured ? [h("dt", null, "Sum assured"), h("dd", null, money(inv.sum_assured))] : null),
+    inv.can_edit ? h("div", null, h("h3", null, "Add an entry"),
+      h("div", { class: "row" }, tDate, tKind, tAmt, h("button", { class: "btn primary", type: "button", onclick: (e) => busy(e.currentTarget, async () => {
+        const a = amt(tAmt);
+        if (!a || +a <= 0) return toast("Enter an amount.", "error");
+        try { await api.post(`/investments/${id}/transactions`, { txn_date: tDate.value, kind: tKind.value, amount: a }); toast("Added.", "success"); reopen(); } catch (err) { fail(err); }
+      }) }, "Add")),
+      h("h3", null, "Update the value"),
+      h("p", { class: "muted" }, "Copy it from your statement, app or passbook. Regular updates make the forecast smarter."),
+      h("div", { class: "row" }, vDate, vAmt, h("button", { class: "btn primary", type: "button", onclick: (e) => busy(e.currentTarget, async () => {
+        const a = amt(vAmt);
+        if (a === null) return toast("Enter the value.", "error");
+        try { await api.put(`/investments/${id}/valuations`, { as_of: vDate.value, value: a }); toast("Value saved.", "success"); reopen(); } catch (err) { fail(err); }
+      }) }, "Save value"))) : h("p", { class: "muted" }, "Only the owner or an administrator can change this investment."),
+    h("h3", null, "Entries"),
+    inv.transactions.length ? h("table", { class: "cards-sm" }, h("tbody", null, inv.transactions.map((x) => h("tr", null,
+      h("td", { "data-label": "Date" }, fmtDate(x.date)), h("td", { "data-label": "Type" }, KINDS.find((k) => k[0] === x.kind)?.[1] || x.kind),
+      h("td", { class: "num", "data-label": "Amount" }, money(x.amount)),
+      h("td", { "data-label": "" }, inv.can_edit ? h("button", { class: "btn small ghost", type: "button", "aria-label": "Delete entry", onclick: async () => {
+        if (!(await confirmDialog(`Delete this entry of ${money(x.amount)}?`, { danger: true, ok: "Delete" }))) return;
+        try { await api.del(`/investments/transactions/${x.id}`); reopen(); } catch (err) { fail(err); }
+      } }, "🗑") : null))))) : h("p", { class: "muted" }, "No entries yet."),
+    h("h3", null, "Value history"),
+    inv.valuations.length ? h("table", { class: "cards-sm" }, h("tbody", null, inv.valuations.map((v) => h("tr", null,
+      h("td", { "data-label": "Date" }, fmtDate(v.as_of)), h("td", { class: "num", "data-label": "Value" }, money(v.value)),
+      h("td", { "data-label": "" }, inv.can_edit ? h("button", { class: "btn small ghost", type: "button", "aria-label": "Delete value", onclick: async () => {
+        if (!(await confirmDialog("Delete this value?", { danger: true, ok: "Delete" }))) return;
+        try { await api.del(`/investments/valuations/${v.id}`); reopen(); } catch (err) { fail(err); }
+      } }, "🗑") : null))))) : h("p", { class: "muted" }, "No values yet."));
+  const actions = [{ label: "Close", kind: "primary" }];
+  if (inv.can_edit) {
+    actions.unshift({ label: "🗑 Delete", kind: "danger", handler: async () => {
+      if (!(await confirmDialog(`Delete “${inv.name}” and all its entries?`, { danger: true, ok: "Delete" }))) return false;
+      try { await api.del(`/investments/${id}`); toast("Investment deleted.", "success"); load(); } catch (e) { fail(e); return false; }
+    } });
+    actions.unshift({ label: "✏️ Edit", handler: () => { setTimeout(() => edit(inv), 0); } });
+  }
+  const d = dialog({ title: `${inv.icon} ${inv.name}`, body, actions });
+}
+
+// ------------------------------------------------------------------ page
+async function loadForecast() {
+  const f = await api.get("/investments/forecast", { years });
+  const p = f.portfolio;
+  $("#fcCard").hidden = !f.holdings.length;
+  if (!f.holdings.length) return;
+  const labels = p.map((x) => (x.year === 0 ? "Now" : `${x.year}y`));
+  upsert($("#fcChart"), {
+    type: "line",
+    data: {
+      labels,
+      datasets: [
+        { label: "Likely (middle)", data: p.map((x) => x.p50), borderColor: "#1f6feb", backgroundColor: "#1f6feb", tension: 0.25, pointRadius: 3 },
+        { label: "Low end of 95% range", data: p.map((x) => x.p2_5), borderColor: "rgba(31,111,235,.35)", backgroundColor: "rgba(31,111,235,.12)", fill: "+1", borderDash: [5, 4], pointRadius: 0 },
+        { label: "High end of 95% range", data: p.map((x) => x.p97_5), borderColor: "rgba(31,111,235,.35)", backgroundColor: "rgba(31,111,235,.12)", fill: false, borderDash: [5, 4], pointRadius: 0 },
+        { label: "Money you will have put in", data: p.map((x) => toNum(f.current_value) + x.planned_contributions), borderColor: "#868e96", borderDash: [2, 3], pointRadius: 0 },
+      ],
+    },
+    options: { interaction: { mode: "index", intersect: false }, plugins: { legend: { position: "bottom" } } },
+  });
+  const last = p[p.length - 1];
+  clear($("#fcText"),
+    h("p", null, `In ${years} years your investments are most likely to be worth about `, h("strong", null, money(last.p50, { whole: true })),
+      ". With 95% confidence, between ", h("strong", null, money(last.p2_5, { whole: true })), " and ", h("strong", null, money(last.p97_5, { whole: true })), "."),
+    h("p", { class: "muted" }, f.method_note),
+    h("details", null, h("summary", { style: { cursor: "pointer", fontWeight: 600 } }, "How each investment is forecast (and how well the model tested)"),
+      h("div", { class: "table-wrap", style: { marginTop: ".6rem" } }, h("table", { class: "cards-sm" },
+        h("thead", null, h("tr", null, ["Investment", "Method", "Test on your history", `In ${years} years (95% range)`, "At maturity"].map((x) => h("th", null, x)))),
+        h("tbody", null, f.holdings.map((x) => {
+          const bt = x.details && x.details.backtest;
+          const end = x.projection[x.projection.length - 1];
+          return h("tr", null, h("td", { "data-label": "Investment" }, x.name),
+            h("td", { "data-label": "Method" }, h("strong", null, x.method), h("div", { class: "muted" }, x.method_note)),
+            h("td", { "data-label": "Test" }, bt ? `${bt.periods} periods. Loss (MAE) ${bt.model_mae} [95% CI ${bt.model_mae_ci95 ? bt.model_mae_ci95.join("–") : "—"}] vs no-growth ${bt.baseline_mae}. 95% range held ${bt.interval_coverage_95}% of the time.` : "Not enough history yet"),
+            h("td", { class: "num", "data-label": "Range" }, `${money(end.p50, { whole: true })}`, h("div", { class: "muted" }, `${money(end.p2_5, { whole: true })} – ${money(end.p97_5, { whole: true })}`)),
+            h("td", { class: "num", "data-label": "Maturity" }, x.maturity ? [`${fmtDate(x.maturity.date)}: ${money(x.maturity.p50, { whole: true })}`,
+              x.maturity.p2_5 !== x.maturity.p97_5 ? h("div", { class: "muted" }, `${money(x.maturity.p2_5, { whole: true })} – ${money(x.maturity.p97_5, { whole: true })}`) : null] : "—"));
+        }))))));
+}
+
+async function load() {
+  const [pf, list] = await Promise.all([api.get("/investments/portfolio"), api.get("/investments", { include_closed: true })]);
+  clear($("#cards"),
+    h("div", { class: "stat" }, h("div", { class: "label" }, "Total value now"), h("div", { class: "value" }, money(pf.current_value)), h("div", { class: "sub" }, `${pf.count} investments`)),
+    h("div", { class: "stat" }, h("div", { class: "label" }, "Money put in"), h("div", { class: "value" }, money(pf.contributed)), h("div", { class: "sub" }, `Taken out ${money(pf.withdrawn)}`)),
+    h("div", { class: "stat" }, h("div", { class: "label" }, "Gain so far"), h("div", { class: "value" }, gainSpan(pf.gain, pf.gain_pct)),
+      h("div", { class: "sub" }, `Yearly return (XIRR): ${pf.xirr_pct === null ? "—" : pct(pf.xirr_pct)}`)));
+  $("#allocCard").hidden = !pf.by_type.length;
+  doughnut($("#alloc"), pf.by_type.map((b) => ({ label: b.label, icon: b.icon, amount: b.current_value })));
+  clear($("#allocList"), pf.by_type.map((b) => h("li", null, `${b.icon} ${b.label}: `, h("strong", null, money(b.current_value)), ` (${pct(b.pct)})`)));
+  clear($("#upcoming"), pf.upcoming.length ? h("ul", null, pf.upcoming.map((u) => h("li", null, `${fmtDate(u.date)} — ${u.name}: `,
+    u.kind === "maturity" ? h("strong", null, "matures") : ["payment due ", h("strong", null, money(u.amount))]))) : h("p", { class: "muted" }, "Nothing due in the next year."));
+
+  const groups = new Map();
+  for (const i of list) {
+    if (!groups.has(i.type)) groups.set(i.type, []);
+    groups.get(i.type).push(i);
+  }
+  clear($("#list"), list.length ? [...groups.entries()].map(([type, items]) => {
+    const info = typeInfo(type);
+    return h("div", { class: "card" }, h("h2", null, `${info.icon} ${info.label}`),
+      h("div", { class: "table-wrap" }, h("table", { class: "cards-sm" },
+        h("thead", null, h("tr", null, ["Name", "Belongs to", "Put in", "Value now", "Gain", ""].map((x, k) => h("th", { class: k >= 2 && k <= 4 ? "num" : "" }, x)))),
+        h("tbody", null, items.map((i) => h("tr", { style: { opacity: i.is_active ? 1 : 0.6 } },
+          h("td", { "data-label": "Name" }, h("strong", null, i.name), i.maturity_date ? h("div", { class: "muted" }, `Matures ${fmtDate(i.maturity_date)}`) : null),
+          h("td", { "data-label": "Belongs to" }, i.owner_name || "—"),
+          h("td", { class: "num", "data-label": "Put in" }, money(i.summary.contributed)),
+          h("td", { class: "num", "data-label": "Value now" }, money(i.summary.current_value)),
+          h("td", { class: "num", "data-label": "Gain" }, gainSpan(i.summary.gain, i.summary.gain_pct)),
+          h("td", { "data-label": "" }, h("button", { class: "btn small", type: "button", onclick: () => detail(i.id) }, i.can_edit ? "Open / edit" : "Open"))))))));
+  }) : h("div", { class: "empty card" }, "No investments yet. Press “Add an investment” to start — LIC, PPF, NPS, mutual funds, shares, bonds and more."));
+  await loadForecast();
+}
+
+async function main() {
+  me = await initShell();
+  today = (await config()).today;
+  [types, members] = await Promise.all([api.get("/investments/types"), api.get("/users/members")]);
+  members = members.filter((m) => m.status === "ACTIVE");
+  const yearsSel = select("years", [[5, "5 years"], [10, "10 years"], [15, "15 years"], [20, "20 years"], [30, "30 years"]], years, { "aria-label": "Forecast years", style: "max-width:10rem" });
+  yearsSel.addEventListener("change", () => { years = +yearsSel.value; loadForecast(); });
+  clear($("main"),
+    h("div", { class: "page-head" }, h("h1", null, "Investments"), h("button", { class: "btn primary big", type: "button", onclick: () => edit(null) }, "➕ Add an investment")),
+    h("div", { id: "cards", class: "grid cols-3" }),
+    h("div", { class: "grid cols-2", style: { marginTop: "1rem" } },
+      h("div", { class: "card", id: "allocCard" }, h("h2", null, "Where it is invested"), h("div", { class: "chart-box" }, h("canvas", { id: "alloc", role: "img", "aria-label": "Allocation" })), h("ul", { id: "allocList", class: "muted" })),
+      h("div", { class: "card" }, h("h2", null, "Coming up"), h("div", { id: "upcoming" }))),
+    h("div", { class: "card", id: "fcCard" }, h("div", { class: "card-head" }, h("h2", null, "🔮 Forecast"), yearsSel),
+      h("div", { class: "chart-box tall" }, h("canvas", { id: "fcChart", role: "img", "aria-label": "Investment forecast with 95% range" })),
+      h("div", { id: "fcText" })),
+    h("div", { id: "list" }));
+  await load();
+}
+
+run(main);

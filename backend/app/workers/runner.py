@@ -1,0 +1,157 @@
+"""In-process asyncio background worker (no Redis/Celery needed).
+
+Jobs live in database tables, so they survive restarts. Each job is *claimed* with
+an atomic conditional UPDATE, so running several app processes is still safe.
+
+Loops:
+* ML training jobs (CPU work in threads, never inside HTTP requests)
+* Google Sheets sync jobs (with exponential-backoff retries)
+* Recurring expense generation (on start-up and every hour)
+* Scheduled ML training (only when the switch AND schedule are enabled)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import timedelta
+
+from sqlalchemy import select, update
+
+from app.core.config import get_settings
+from app.core.timeutils import utcnow
+from app.database.session import SessionLocal
+from app.models import MLSettings, MLTrainingJob, SheetsSyncJob
+from app.models.enums import JobStatus
+
+log = logging.getLogger("app.worker")
+
+
+async def _claim(db, model, job_id: int) -> bool:
+    res = await db.execute(update(model).where(model.id == job_id, model.status == JobStatus.QUEUED)
+                           .values(status=JobStatus.RUNNING, started_at=utcnow()))
+    await db.commit()
+    return (res.rowcount or 0) == 1
+
+
+async def process_training_jobs() -> int:
+    from app.ml.pipeline import run_training_job
+
+    done = 0
+    async with SessionLocal() as db:
+        ids = list(await db.scalars(select(MLTrainingJob.id).where(MLTrainingJob.status == JobStatus.QUEUED)
+                                    .order_by(MLTrainingJob.id).limit(2)))
+    for job_id in ids:
+        async with SessionLocal() as db:
+            if not await _claim(db, MLTrainingJob, job_id):
+                continue
+            await run_training_job(db, job_id)
+            done += 1
+    return done
+
+
+async def process_sheets_jobs(limit: int = 25) -> int:
+    from app.integrations.google_sheets.sync_service import process_job
+
+    done = 0
+    async with SessionLocal() as db:
+        ids = list(await db.scalars(select(SheetsSyncJob.id).where(
+            SheetsSyncJob.status == JobStatus.QUEUED, SheetsSyncJob.next_attempt_at <= utcnow())
+            .order_by(SheetsSyncJob.id).limit(limit)))
+    for job_id in ids:
+        async with SessionLocal() as db:
+            if not await _claim(db, SheetsSyncJob, job_id):
+                continue
+            job = await db.get(SheetsSyncJob, job_id)
+            await process_job(db, job)
+            done += 1
+    return done
+
+
+async def generate_recurring() -> int:
+    from app.services.recurring_service import generate_due
+
+    async with SessionLocal() as db:
+        return await generate_due(db)
+
+
+async def schedule_training() -> int:
+    """Queue scheduled training only if training AND scheduling are enabled."""
+    created = 0
+    async with SessionLocal() as db:
+        for s in await db.scalars(select(MLSettings).where(MLSettings.training_enabled.is_(True),
+                                                           MLSettings.scheduled_training_enabled.is_(True))):
+            due = s.last_scheduled_run_at is None or s.last_scheduled_run_at + timedelta(
+                days=s.schedule_interval_days) <= utcnow()
+            if not due:
+                continue
+            busy = await db.scalar(select(MLTrainingJob.id).where(
+                MLTrainingJob.household_id == s.household_id,
+                MLTrainingJob.status.in_([JobStatus.QUEUED, JobStatus.RUNNING])))
+            if busy:
+                continue
+            db.add(MLTrainingJob(household_id=s.household_id, trigger="scheduled", status=JobStatus.QUEUED,
+                                 stage="Queued (scheduled)", logs=[], created_at=utcnow()))
+            s.last_scheduled_run_at = utcnow()
+            created += 1
+        await db.commit()
+    return created
+
+
+async def recover_stale_jobs() -> None:
+    """Jobs left RUNNING by a crash/restart are marked failed (training) or re-queued (sync)."""
+    async with SessionLocal() as db:
+        await db.execute(update(MLTrainingJob).where(MLTrainingJob.status == JobStatus.RUNNING)
+                         .values(status=JobStatus.FAILED, error="Interrupted by a server restart",
+                                 finished_at=utcnow()))
+        await db.execute(update(SheetsSyncJob).where(SheetsSyncJob.status == JobStatus.RUNNING)
+                         .values(status=JobStatus.QUEUED))
+        await db.commit()
+
+
+class Worker:
+    def __init__(self) -> None:
+        self._task: asyncio.Task | None = None
+        self._stop = asyncio.Event()
+        self._last_hourly = None
+
+    async def _tick(self) -> None:
+        for name, fn in (("sheets", process_sheets_jobs), ("training", process_training_jobs)):
+            try:
+                await fn()
+            except Exception:
+                log.exception("Worker task %s failed", name)
+        now = utcnow()
+        if self._last_hourly is None or now - self._last_hourly >= timedelta(hours=1):
+            self._last_hourly = now
+            for name, fn in (("recurring", generate_recurring), ("schedule", schedule_training)):
+                try:
+                    await fn()
+                except Exception:
+                    log.exception("Worker task %s failed", name)
+
+    async def _run(self) -> None:
+        interval = get_settings().worker_poll_seconds
+        try:
+            await recover_stale_jobs()
+        except Exception:
+            log.exception("Could not recover stale jobs")
+        while not self._stop.is_set():
+            await self._tick()
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=interval)
+            except TimeoutError:
+                pass
+
+    def start(self) -> None:
+        if self._task is None:
+            self._task = asyncio.create_task(self._run(), name="background-worker")
+
+    async def stop(self) -> None:
+        self._stop.set()
+        if self._task:
+            try:
+                await asyncio.wait_for(self._task, timeout=30)
+            except TimeoutError:
+                log.warning("Background worker did not stop in time; cancelling")
+                self._task.cancel()

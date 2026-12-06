@@ -1,0 +1,15 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+storage
+frontend/node_modules
+frontend/tests
+CLAUDE.md
+*.pem
+*.key
