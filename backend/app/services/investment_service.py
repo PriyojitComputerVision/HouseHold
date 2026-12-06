@@ -9,6 +9,7 @@ from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 
+from sqlalchemy import delete as sql_delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -152,6 +153,14 @@ def _history_entries(inv: Investment, *, opening: Decimal | None, invested_so_fa
     return out
 
 
+def _check_history(data: dict, *, opening, invested_so_far, paid_regularly) -> None:
+    if invested_so_far and (opening or paid_regularly):
+        raise ValidationFailed("Enter either the total invested so far, or the opening amount / regular payments, "
+                               "not both (the total already includes them).")
+    if paid_regularly and not (data.get("contribution_amount") and data.get("contribution_frequency") not in (None, "NONE")):
+        raise ValidationFailed("To fill in past payments automatically, enter the regular amount and how often it is paid.")
+
+
 async def create(db: AsyncSession, ctx: AuthContext, data: dict, ip: str = "") -> Investment:
     abac_service.authorize(ctx, Resource(type="investment", household_id=ctx.household_id), "create")
     _validate(data)
@@ -162,11 +171,7 @@ async def create(db: AsyncSession, ctx: AuthContext, data: dict, ip: str = "") -
     current = data.pop("current_value", None)
     invested_so_far = data.pop("invested_so_far", None)
     paid_regularly = data.pop("paid_regularly_since_start", False)
-    if invested_so_far and (opening or paid_regularly):
-        raise ValidationFailed("Enter either the total invested so far, or the opening amount / regular payments, "
-                               "not both (the total already includes them).")
-    if paid_regularly and not (data.get("contribution_amount") and data.get("contribution_frequency") not in (None, "NONE")):
-        raise ValidationFailed("To fill in past payments automatically, enter the regular amount and how often it is paid.")
+    _check_history(data, opening=opening, invested_so_far=invested_so_far, paid_regularly=paid_regularly)
     inv = Investment(household_id=ctx.household_id, created_by_id=ctx.user.id, owner_id=owner_id, **data)
     inv.reference = reference
     db.add(inv)
@@ -195,13 +200,30 @@ async def update(db: AsyncSession, ctx: AuthContext, inv_id: int, data: dict, ip
         await _check_owner(db, ctx, data["owner_id"])
     merged = {"start_date": inv.start_date, "maturity_date": inv.maturity_date, **data}
     _validate(merged)
+    rebuild = data.pop("rebuild_history", False)
+    opening = data.pop("opening_amount", None)
+    invested_so_far = data.pop("invested_so_far", None)
+    paid_regularly = data.pop("paid_regularly_since_start", False)
     if "reference" in data:
         inv.reference = data.pop("reference")
     for k, v in data.items():
         if k in EDITABLE:
             setattr(inv, k, v)
+    if rebuild:
+        # Redo "what has been paid so far" from the (possibly corrected) start date and payment plan.
+        # Only contributions are replaced; withdrawals, interest and values stay as they are.
+        _check_history({"contribution_amount": inv.contribution_amount,
+                        "contribution_frequency": inv.contribution_frequency},
+                       opening=opening, invested_so_far=invested_so_far, paid_regularly=paid_regularly)
+        await db.execute(sql_delete(InvestmentTransaction).where(InvestmentTransaction.investment_id == inv.id,
+                                                                 InvestmentTransaction.kind == "CONTRIBUTION"))
+        await db.flush()
+        db.add_all(_history_entries(inv, opening=opening, invested_so_far=invested_so_far,
+                                    paid_regularly=paid_regularly, user_id=ctx.user.id))
+        data["payments_rebuilt"] = True
     audit_service.log(db, "investment.update", actor=ctx.user, entity_type="investment", entity_id=inv.id,
                       details={k: str(v) for k, v in data.items()}, ip=ip)
+    db.expire(inv, ["transactions"])
     await db.commit()
     await db.refresh(inv, ["transactions", "valuations"])
     return inv
@@ -218,10 +240,7 @@ async def delete(db: AsyncSession, ctx: AuthContext, inv_id: int, ip: str = "") 
 async def add_transaction(db: AsyncSession, ctx: AuthContext, inv_id: int, *, txn_date: date, kind: str,
                           amount: Decimal, units: Decimal | None, notes: str | None, ip: str = "") -> Investment:
     inv = await _get(db, ctx, inv_id, "edit")
-    if txn_date < inv.start_date:
-        raise ValidationFailed("The date cannot be before the investment's start date.")
-    if txn_date > today():
-        raise ValidationFailed("The date cannot be in the future.")
+    _check_txn_date(inv, txn_date)
     db.add(InvestmentTransaction(investment_id=inv.id, household_id=inv.household_id, txn_date=txn_date, kind=kind,
                                  amount=amount, units=units, notes=notes, created_by_id=ctx.user.id))
     audit_service.log(db, "investment.transaction_add", actor=ctx.user, entity_type="investment", entity_id=inv.id,
@@ -229,6 +248,42 @@ async def add_transaction(db: AsyncSession, ctx: AuthContext, inv_id: int, *, tx
     await db.commit()
     await db.refresh(inv, ["transactions", "valuations"])
     return inv
+
+
+def _check_txn_date(inv: Investment, txn_date: date) -> None:
+    if txn_date < inv.start_date:
+        raise ValidationFailed("The date cannot be before the investment's start date. Change the start date first.")
+    if txn_date > today():
+        raise ValidationFailed("The date cannot be in the future.")
+
+
+async def update_transaction(db: AsyncSession, ctx: AuthContext, txn_id: int, data: dict, ip: str = "") -> Investment:
+    """Correct one entry: its date, type, amount or note."""
+    t = await db.get(InvestmentTransaction, txn_id)
+    if t is None:
+        raise NotFound("Entry not found.")
+    inv = await _get(db, ctx, t.investment_id, "edit")
+    if "txn_date" in data:
+        _check_txn_date(inv, data["txn_date"])
+    before = {"date": str(t.txn_date), "kind": t.kind, "amount": str(t.amount)}
+    for k in ("txn_date", "kind", "amount", "units", "notes"):
+        if k in data:
+            setattr(t, k, data[k])
+    audit_service.log(db, "investment.transaction_update", actor=ctx.user, entity_type="investment", entity_id=inv.id,
+                      details={"before": before, "after": {k: str(v) for k, v in data.items()}}, ip=ip)
+    await db.commit()
+    await db.refresh(inv, ["transactions", "valuations"])
+    return inv
+
+
+async def delete_all_transactions(db: AsyncSession, ctx: AuthContext, inv_id: int, ip: str = "") -> int:
+    """Remove every entry of one investment (to start the payment history again)."""
+    inv = await _get(db, ctx, inv_id, "edit")
+    res = await db.execute(sql_delete(InvestmentTransaction).where(InvestmentTransaction.investment_id == inv.id))
+    audit_service.log(db, "investment.transactions_clear", actor=ctx.user, entity_type="investment", entity_id=inv.id,
+                      details={"removed": res.rowcount}, ip=ip)
+    await db.commit()
+    return res.rowcount
 
 
 async def delete_transaction(db: AsyncSession, ctx: AuthContext, txn_id: int, ip: str = "") -> None:

@@ -72,6 +72,11 @@ class InvestmentPatch(BaseModel):
     notes: str | None = Field(default=None, max_length=1000)
     is_active: bool | None = None
     owner_id: int | None = None
+    # Redo the past payments from the start date (replaces earlier contributions):
+    rebuild_history: bool = False
+    opening_amount: Decimal | None = Field(default=None, gt=0, le=MAX, decimal_places=2)
+    invested_so_far: Decimal | None = Field(default=None, gt=0, le=MAX, decimal_places=2)
+    paid_regularly_since_start: bool = False
 
 
 class TransactionIn(BaseModel):
@@ -144,6 +149,26 @@ async def add_transaction(inv_id: int, body: TransactionIn, request: Request, db
                                              amount=body.amount, units=body.units, notes=body.notes,
                                              ip=client_ip(request))
     return jsonable(await investment_service.get_out(db, ctx, inv_id))
+
+
+class TransactionPatch(BaseModel):
+    txn_date: date | None = None
+    kind: TxnKind | None = None
+    amount: Decimal | None = Field(default=None, gt=0, le=MAX, decimal_places=2)
+    notes: str | None = Field(default=None, max_length=300)
+
+
+@router.patch("/transactions/{txn_id}")
+async def update_transaction(txn_id: int, body: TransactionPatch, request: Request, db: DB, ctx: AuthContext = View):
+    inv = await investment_service.update_transaction(db, ctx, txn_id, body.model_dump(exclude_unset=True, exclude_none=True),
+                                                      ip=client_ip(request))
+    return jsonable(await investment_service.get_out(db, ctx, inv.id))
+
+
+@router.delete("/{inv_id}/transactions")
+async def delete_all_transactions(inv_id: int, request: Request, db: DB, ctx: AuthContext = View):
+    n = await investment_service.delete_all_transactions(db, ctx, inv_id, ip=client_ip(request))
+    return {"message": f"{n} entries removed.", "removed": n}
 
 
 @router.delete("/transactions/{txn_id}")

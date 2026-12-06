@@ -223,3 +223,36 @@ def test_forecast_until_age_needs_date_of_birth(client):
     assert f["age"]["until_age"] == 60 and f["age"]["current_age"] in (34, 35)
     assert f["years"] == f["age"]["years"] and 24 <= f["years"] <= 26
     assert admin.get("/api/v1/investments/forecast", params={"until_age": 20}).status_code == 422
+
+
+def test_fix_a_wrong_start_date_and_correct_or_clear_entries(client):
+    admin = client.super_admin()
+    t = today()
+    r = admin.post("/api/v1/investments", json={"name": "LIC", "type": "LIC", "start_date": fc.add_months(t, -24).isoformat(),
+                                                "contribution_amount": "24000", "contribution_frequency": "YEARLY",
+                                                "paid_regularly_since_start": True})
+    inv = r.json()
+    assert inv["summary"]["contributed"] == 72000.0
+    url = f"/api/v1/investments/{inv['id']}"
+    # A plain edit keeps the payments; "redo" works them out again from the corrected start date.
+    new_start = fc.add_months(t, -36).isoformat()
+    assert admin.patch(url, json={"start_date": new_start}).json()["summary"]["contributed"] == 72000.0
+    r = admin.patch(url, json={"start_date": new_start, "rebuild_history": True, "paid_regularly_since_start": True})
+    assert r.status_code == 200 and r.json()["summary"]["contributed"] == 96000.0
+    assert min(x["date"] for x in r.json()["transactions"]) == new_start
+    r = admin.patch(url, json={"rebuild_history": True, "invested_so_far": "50000"})
+    assert r.json()["summary"]["contributed"] == 50000.0
+    # One entry corrected: date and amount. Dates before the start or in the future are refused.
+    tx = admin.get(url).json()["transactions"][0]
+    r = admin.patch(f"/api/v1/investments/transactions/{tx['id']}", json={"txn_date": new_start, "amount": "1000"})
+    assert r.status_code == 200 and any(x["id"] == tx["id"] and x["date"] == new_start for x in r.json()["transactions"])
+    early = fc.add_months(t, -48).isoformat()
+    assert admin.patch(f"/api/v1/investments/transactions/{tx['id']}", json={"txn_date": early}).status_code == 422
+    # Others in the household cannot change it.
+    member = client.make_user(admin, "invmember")
+    assert member.patch(f"/api/v1/investments/transactions/{tx['id']}", json={"amount": "1"}).status_code == 403
+    assert member.delete(f"{url}/transactions").status_code == 403
+    # Clear every entry; the investment stays.
+    r = admin.delete(f"{url}/transactions")
+    assert r.status_code == 200 and r.json()["removed"] == 4
+    assert admin.get(url).json()["transactions"] == []

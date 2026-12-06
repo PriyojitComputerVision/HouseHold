@@ -53,8 +53,14 @@ function investmentForm(inv) {
   const rateHint = h("span");
   const rateBox = h("div", { class: "grid cols-2" }, field("Interest rate (% a year)", f.interest_rate, rateHint), field("Interest added", f.compounding));
   // What has been paid so far: no need to type every past payment.
-  const HISTORY = [["total", "I know the total I have paid so far"], ["regular", "I have paid the regular amount since the start date"],
-    ["opening", "One amount at the start"], ["none", "Nothing yet / I will add payments later"]];
+  // When changing an investment, the payments are kept unless the person chooses to redo them
+  // (for example after correcting a wrong start date).
+  const HISTORY = [
+    ...(inv ? [["keep", "Keep the payments as they are"]] : []),
+    ["total", inv ? "Redo: I know the total I have paid so far" : "I know the total I have paid so far"],
+    ["regular", inv ? "Redo: I have paid the regular amount since the start date" : "I have paid the regular amount since the start date"],
+    ["opening", inv ? "Redo: one amount at the start" : "One amount at the start"],
+    ["none", inv ? "Remove the payments put in so far" : "Nothing yet / I will add payments later"]];
   const hist = h("div", { class: "stack", role: "radiogroup", "aria-label": "What has been paid so far" },
     HISTORY.map(([v, label], i) => h("label", { class: "check" }, h("input", { type: "radio", name: "hist", value: v, checked: i === 0 }), label)));
   const histValue = () => (hist.querySelector("input:checked") || {}).value;
@@ -80,9 +86,11 @@ function investmentForm(inv) {
     rateBox, licBox,
     h("div", { class: "grid cols-2" }, field("Regular payment (SIP / premium / deposit) ₹", f.contribution_amount),
       field("How often", f.contribution_frequency, "Monthly, quarterly, half-yearly or yearly.")),
-    inv ? null : h("fieldset", { class: "card", style: { padding: ".8rem 1rem", margin: ".6rem 0" } },
-      h("legend", null, "What have you paid so far?"), hist, totalBox, openingBox, regularNote,
-      field("Value today (₹, optional)", f.current_value, "From the latest statement, app or passbook, if you know it.")),
+    h("fieldset", { class: "card", style: { padding: ".8rem 1rem", margin: ".6rem 0" } },
+      h("legend", null, inv ? "Payments made so far" : "What have you paid so far?"),
+      inv ? h("p", { class: "hint" }, "Corrected the start date or the regular payment? Choose a \"Redo\" option and the past payments are worked out again from the new dates. Money taken out, interest and values are not touched.") : null,
+      hist, totalBox, openingBox, regularNote,
+      inv ? null : field("Value today (₹, optional)", f.current_value, "From the latest statement, app or passbook, if you know it.")),
     field("Belongs to", f.owner_id), field("Notes", f.notes));
   const value = () => {
     const out = {
@@ -93,12 +101,13 @@ function investmentForm(inv) {
       sum_assured: licBox.hidden ? null : amt(f.sum_assured), expected_maturity_value: licBox.hidden ? null : amt(f.expected_maturity_value),
       owner_id: +f.owner_id.value, notes: f.notes.value.trim() || null,
     };
-    if (!inv) {
-      const v = histValue();
-      out.current_value = amt(f.current_value);
+    const v = histValue();
+    if (!inv) out.current_value = amt(f.current_value);
+    if (!inv || v !== "keep") {
       out.invested_so_far = v === "total" ? amt(f.invested_so_far) : null;
       out.opening_amount = v === "opening" ? amt(f.opening_amount) : null;
       out.paid_regularly_since_start = v === "regular";
+      if (inv) out.rebuild_history = true;
     }
     return out;
   };
@@ -112,11 +121,32 @@ function edit(inv) {
     actions: [{ label: "Cancel" }, { label: "Save", kind: "primary", handler: async () => {
       const v = form.value();
       if (!v.name || !v.start_date) { toast("Please give a name and a start date.", "error"); return false; }
+      if (v.rebuild_history && !(await confirmDialog("The money-put-in entries of this investment will be worked out again from the start date. Continue?", { ok: "Yes, redo them" }))) return false;
       try {
         if (inv) await api.patch(`/investments/${inv.id}`, v); else await api.post("/investments", v);
         toast("Saved.", "success");
         load();
       } catch (e) { fail(e); return false; }
+    } }],
+  });
+}
+
+// Correct one entry: date, type or amount.
+function editEntry(x, inv, done) {
+  const d = h("input", { type: "date", value: x.date, min: inv.start_date, max: today, "aria-label": "Date" });
+  const k = select("kind", KINDS, x.kind, { "aria-label": "Type of entry" });
+  const a = h("input", { type: "text", inputmode: "decimal", value: toNum(x.amount), "aria-label": "Amount" });
+  dialog({
+    title: "Change this entry",
+    body: h("div", null, field("Date", d, `From ${fmtDate(inv.start_date)} (the start date) to today.`), field("Type", k), field("Amount (₹)", a)),
+    actions: [{ label: "Cancel" }, { label: "Save", kind: "primary", handler: async () => {
+      const amount = amt(a);
+      if (!amount || +amount <= 0) { toast("Enter an amount.", "error"); return false; }
+      try {
+        await api.patch(`/investments/transactions/${x.id}`, { txn_date: d.value, kind: k.value, amount });
+        toast("Entry changed.", "success");
+        setTimeout(done, 0);
+      } catch (err) { fail(err); return false; }
     } }],
   });
 }
@@ -162,10 +192,16 @@ async function detail(id) {
     inv.transactions.length ? h("table", { class: "cards-sm" }, h("tbody", null, inv.transactions.map((x) => h("tr", null,
       h("td", { "data-label": "Date" }, fmtDate(x.date)), h("td", { "data-label": "Type" }, KINDS.find((k) => k[0] === x.kind)?.[1] || x.kind),
       h("td", { class: "num", "data-label": "Amount" }, money(x.amount)),
-      h("td", { "data-label": "" }, inv.can_edit ? h("button", { class: "btn small ghost", type: "button", "aria-label": "Delete entry", onclick: async () => {
-        if (!(await confirmDialog(`Delete this entry of ${money(x.amount)}?`, { danger: true, ok: "Delete" }))) return;
-        try { await api.del(`/investments/transactions/${x.id}`); reopen(); } catch (err) { fail(err); }
-      } }, "🗑") : null))))) : h("p", { class: "muted" }, "No entries yet."),
+      h("td", { "data-label": "" }, inv.can_edit ? h("div", { class: "row" },
+        h("button", { class: "btn small ghost", type: "button", "aria-label": "Change entry", onclick: () => editEntry(x, inv, reopen) }, "✏️"),
+        h("button", { class: "btn small ghost", type: "button", "aria-label": "Delete entry", onclick: async () => {
+          if (!(await confirmDialog(`Delete this entry of ${money(x.amount)}?`, { danger: true, ok: "Delete" }))) return;
+          try { await api.del(`/investments/transactions/${x.id}`); reopen(); } catch (err) { fail(err); }
+        } }, "🗑")) : null))))) : h("p", { class: "muted" }, "No entries yet."),
+    inv.can_edit && inv.transactions.length > 1 ? h("button", { class: "btn small danger", type: "button", onclick: async () => {
+      if (!(await confirmDialog(`Delete all ${inv.transactions.length} entries of “${inv.name}”? The investment itself stays.`, { danger: true, ok: "Delete all" }))) return;
+      try { const r = await api.del(`/investments/${id}/transactions`); toast(r.message, "success"); reopen(); } catch (err) { fail(err); }
+    } }, "🗑 Delete all entries") : null,
     h("h3", null, "Value history"),
     inv.valuations.length ? h("table", { class: "cards-sm" }, h("tbody", null, inv.valuations.map((v) => h("tr", null,
       h("td", { "data-label": "Date" }, fmtDate(v.as_of)), h("td", { class: "num", "data-label": "Value" }, money(v.value)),
