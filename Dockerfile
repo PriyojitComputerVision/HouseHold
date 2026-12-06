@@ -8,6 +8,7 @@
 # used; without it PostgreSQL 17 runs inside the container with its data in the /data volume.
 # The container runs `household` (the same command as locally) as a non-root user.
 FROM debian:trixie-slim
+LABEL app=household
 
 ENV DEBIAN_FRONTEND=noninteractive \
     UV_PYTHON_INSTALL_DIR=/opt/python \

@@ -108,6 +108,33 @@ Then open <http://localhost:8000>.
 - The container runs the same `household` command as non-root user `app`. It has a health check
   on `/health`.
 
+**Updating to a new version** replaces the old image and container. Your data stays in the volume.
+
+```powershell
+git pull
+docker build -t household .
+docker rm -f household
+docker run -d --name household -p 8000:8000 -v household-data:/data --env-file .env household
+docker image prune -f --filter label=app=household   # removes only this app's old, untagged images
+```
+
+## Deploy to Render (free)
+
+[render.yaml](render.yaml) describes the service. It is a free Docker web service in Virginia, next
+to a Neon `us-east-1` database, so the many small database queries behind each page stay fast.
+
+1. Sign in at render.com with GitHub. No credit card is needed.
+2. Choose **New → Blueprint** and pick this repository.
+3. Fill in the secret values from your `.env`. `SECRET_KEY` and `EMAIL_ENCRYPTION_KEY` **must be the
+   same values** that encrypted your existing data.
+
+After that, every push to `main` is deployed automatically once GitHub CI passes. Render builds the
+new image, switches traffic to it when `/health` is OK, then removes the old one, with no downtime.
+
+On the free plan, the service sleeps after 15 idle minutes, and the first visit afterwards takes
+about a minute. Receipts and ML models go to S3 storage because the free instance has no
+persistent disk.
+
 ## Configuration
 
 All settings live in `.env`. Copy them from [.env.example](.env.example), which explains each one.

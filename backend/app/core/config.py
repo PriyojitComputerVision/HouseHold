@@ -73,6 +73,8 @@ class Settings(BaseSettings):
     super_admin_initial_password: str | None = None  # optional, used once if the account has no password
     host: str = "0.0.0.0"  # noqa: S104  # nosec B104 - bind address for the bundled server (put a proxy/firewall in front)
     port: int = 8000
+    # Proxies whose X-Forwarded-For / X-Forwarded-Proto headers are trusted ("*" on Render, Railway etc.).
+    forwarded_allow_ips: str = "127.0.0.1"
     default_household_name: str = "My Household"
 
     # Google OAuth (optional)

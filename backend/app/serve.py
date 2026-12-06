@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> None:
     scheme = "https" if "ssl_certfile" in kwargs else "http"
     shown = "127.0.0.1" if a.host in ("0.0.0.0", "::") else a.host  # noqa: S104  # nosec B104
     print(f"Household Expenses is starting on {scheme}://{shown}:{a.port}  (Ctrl+C to stop)", flush=True)
-    uvicorn.run("app.main:app", host=a.host, port=a.port, proxy_headers=True, forwarded_allow_ips="127.0.0.1",
+    uvicorn.run("app.main:app", host=a.host, port=a.port, proxy_headers=True, forwarded_allow_ips=s.forwarded_allow_ips,
                 log_level=s.log_level.lower(), access_log=False, **kwargs)
 
 

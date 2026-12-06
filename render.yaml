@@ -1,0 +1,63 @@
+# Render Blueprint: Dashboard > New > Blueprint > pick this repository.
+# Free web service built from the Dockerfile, in Virginia next to the Neon database (us-east-1).
+# Values marked "sync: false" are secrets: Render asks for them once; they never live in git.
+services:
+  - type: web
+    name: household
+    runtime: docker
+    plan: free
+    region: virginia
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    branch: main
+    autoDeployTrigger: checksPass   # deploy a push to main only after GitHub CI has passed
+    envVars:
+      # ---- settings (not secret) ----
+      - key: ENVIRONMENT
+        value: production
+      - key: LOG_LEVEL
+        value: WARNING
+      - key: APP_TIMEZONE
+        value: Asia/Kolkata
+      - key: DEFAULT_CURRENCY
+        value: INR
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: FORCE_HTTPS
+        value: "false"          # Render already redirects http -> https at its edge
+      - key: FORWARDED_ALLOW_IPS
+        value: "*"              # trust Render's proxy for the real client IP (rate limits, audit log)
+      - key: DATABASE_SSL_VERIFY
+        value: "true"
+      - key: STORAGE_BACKEND
+        value: s3               # the free instance has no persistent disk
+      - key: S3_PREFIX
+        value: housecost
+      - key: WORKER_ENABLED
+        value: "true"
+      # ---- secrets: copy the values from your local .env ----
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: EMAIL_ENCRYPTION_KEY
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: AWS_ENDPOINT_URL_S3
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_REGION
+        sync: false
+      - key: SUPER_ADMIN_USER_ID
+        sync: false
+      - key: SUPER_ADMIN_EMAIL
+        sync: false
+      - key: SUPER_ADMIN_FULL_NAME
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
