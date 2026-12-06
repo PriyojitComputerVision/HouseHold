@@ -3,7 +3,7 @@
 # Values marked "sync: false" are secrets: Render asks for them once; they never live in git.
 services:
   - type: web
-    name: household
+    name: household-priyojit   # web address: https://household-priyojit.onrender.com
     runtime: docker
     plan: free
     region: virginia
