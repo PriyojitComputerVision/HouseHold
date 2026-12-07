@@ -149,9 +149,10 @@ async def _initial_password(db: AsyncSession, user: User) -> None:
     pwd = get_settings().super_admin_initial_password
     if not pwd or user.password_hash:
         return
-    problems = password_problems(pwd, user_id=user.user_id)
-    if problems:
-        log.warning("SUPER_ADMIN_INITIAL_PASSWORD ignored: %s", "; ".join(problems))
+    if password_problems(pwd, user_id=user.user_id):
+        # Nothing derived from the password is logged (CWE-312): only that it was rejected.
+        log.warning("SUPER_ADMIN_INITIAL_PASSWORD ignored: it does not meet the password rules "
+                    "(length, character mix, not common, no User ID). Choose a stronger one.")
         return
     user.password_hash = await asyncio.to_thread(hash_password, pwd)
     user.must_change_password = True

@@ -1,21 +1,42 @@
 # Security Policy
 
-## Supported Versions
+## Supported versions
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+Household Expenses is released from the `main` branch; the live site always runs the latest commit
+that passed CI. Security fixes go to `main` only.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+| Version                 | Supported          |
+| ----------------------- | ------------------ |
+| 1.0.x (latest `main`)   | :white_check_mark: |
+| Older commits and forks | :x:                |
 
-## Reporting a Vulnerability
+## Reporting a vulnerability
 
-Use this section to tell people how to report a vulnerability.
+Please **do not open a public issue** for security problems.
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+Report them privately through GitHub: open the repository's **Security** tab and choose
+**Report a vulnerability**. Include:
+
+- what is affected (page, API endpoint or file) and the impact you see,
+- steps to reproduce, and any proof-of-concept,
+- the version or commit you tested.
+
+What to expect:
+
+- an acknowledgement within **7 days**,
+- an assessment and, if the report is accepted, a plan and expected fix date within **14 days**,
+- a fix released on `main` (and deployed) as soon as it is ready; you will be credited in the fix
+  unless you prefer not to be,
+- if the report is declined, an explanation of why.
+
+Please test only against your own installation (for example `uv run household` or the Docker image),
+not the live site, and never access or change other people's data.
+
+## How the app is protected
+
+- Role- and attribute-based access checks on every API route, with per-household isolation.
+- Argon2id passwords, HttpOnly cookie sessions with CSRF protection, and sign-in lockouts.
+- E-mail addresses encrypted at rest (AES-256-GCM) with a blind index for look-ups.
+- Strict Content-Security-Policy (no inline scripts or styles); API docs disabled in production.
+- Every change is checked in CI with ruff, bandit, pip-audit, the test suite and a Docker build;
+  Dependabot keeps dependencies up to date.

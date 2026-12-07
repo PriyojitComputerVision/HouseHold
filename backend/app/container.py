@@ -44,14 +44,10 @@ def _start_postgres(data: Path, secret_dir: Path) -> str:
         print("First start: creating the built-in PostgreSQL database in", pgdata, flush=True)
         pgdata.mkdir(parents=True, exist_ok=True)
         pgdata.chmod(0o700)
-        pwfile = secret_dir / ".initdb_pw"
-        pwfile.write_text(password, encoding="utf-8")
-        pwfile.chmod(0o600)
-        try:
-            _run(str(PG_BIN / "initdb"), "-D", str(pgdata), "-U", "postgres", f"--pwfile={pwfile}",
-                 "-A", "scram-sha-256", "-E", "UTF8")
-        finally:
-            pwfile.unlink(missing_ok=True)
+        # The password reaches initdb through a pipe (stdin), never a temporary file on disk (CWE-312);
+        # PostgreSQL itself stores only its SCRAM-SHA-256 hash.
+        _run(str(PG_BIN / "initdb"), "-D", str(pgdata), "-U", "postgres", "--pwfile=/dev/stdin",
+             "-A", "scram-sha-256", "-E", "UTF8", input=password + "\n")
         with (pgdata / "postgresql.conf").open("a", encoding="utf-8") as f:
             f.write(f"\nlisten_addresses = '127.0.0.1'\nport = {PG_PORT}\nunix_socket_directories = '{pgdata}'\n")
     _run(str(PG_BIN / "pg_ctl"), "-D", str(pgdata), "-w", "-l", str(data / "postgres.log"), "start")
