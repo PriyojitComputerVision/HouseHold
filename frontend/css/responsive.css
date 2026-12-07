@@ -43,8 +43,20 @@
 
 @media print {
   .topbar, .sidenav, .bottomnav, .no-print, #toasts { display: none !important; }
+  /* Plain block flow so the browser can split the page anywhere (full-height flex and grid layouts
+     are not split across pages, which pushed everything after the title onto page 2). */
+  html, body, .layout, main.content { display: block !important; height: auto !important; min-height: 0 !important;
+    overflow: visible !important; }
   main.content { padding: 0; max-width: none; }
-  .card { box-shadow: none; break-inside: avoid; }
+  .grid { display: block !important; }
+  .grid > * { margin-bottom: .8rem; }
+  .table-wrap { overflow: visible !important; }
+  /* Large cards and tables may continue on the next page; small items stay whole. */
+  .card { box-shadow: none; break-inside: auto; }
+  .stat, .chart-box, .alert, tr, img, canvas { break-inside: avoid; }
+  h1, h2, h3 { break-after: avoid; }
+  thead { display: table-header-group; }   /* repeat table headings on every page */
+  canvas { max-width: 100% !important; height: auto !important; }
   body { background: #fff; color: #000; }
 }
 

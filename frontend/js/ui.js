@@ -102,7 +102,7 @@ export function addMonths(y, m, k) {
 }
 export const PAYMENT_METHODS = [
   ["CASH", "Cash", "💵"], ["UPI", "UPI", "📱"], ["DEBIT_CARD", "Debit card", "💳"], ["CREDIT_CARD", "Credit card", "💳"],
-  ["NET_BANKING", "Net banking", "🏦"], ["WALLET", "Wallet", "👛"], ["CHEQUE", "Cheque", "🧾"], ["OTHER", "Other", "•"],
+  ["NET_BANKING", "Net banking", "🏦"], ["BANK_TRANSFER", "Bank transfer", "🔁"], ["WALLET", "Wallet", "👛"], ["CHEQUE", "Cheque", "🧾"], ["OTHER", "Other", "•"],
 ];
 export function methodLabel(code) {
   const m = PAYMENT_METHODS.find((p) => p[0] === code);

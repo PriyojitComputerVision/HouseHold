@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ValidationFailed
 from app.core.timeutils import month_bounds, month_label, now_local, today
-from app.models import Expense
+from app.models import Category, Expense
 from app.services import abac_service, budget_service, expense_service
 from app.services.abac_service import Resource
 from app.services.rbac_service import AuthContext
@@ -40,6 +40,7 @@ class Report:
     money_columns: set[int] = field(default_factory=set)
     highlights: list[tuple[str, str]] = field(default_factory=list)  # summary cards: (label, value)
     chart: dict | None = None  # {"title", "labels", "values", "horizontal"}: drawn in the PDF
+    category_colors: dict[str, str] = field(default_factory=dict)  # category name -> "#RRGGBB" (app colours)
 
 
 def _rs(v) -> str:
@@ -106,6 +107,22 @@ def _group_section(title: str, items: list[Expense], key, label: str) -> dict:
 
 async def build(db: AsyncSession, ctx: AuthContext, report_type: str, *, year: int | None, month: int | None,
                 scope: str) -> Report:
+    rep = await _build(db, ctx, report_type, year=year, month=month, scope=scope)
+    # Each category's own colour from the app, used to colour rows in Excel and cells in the PDF.
+    cats = await db.scalars(select(Category).where(Category.household_id == ctx.household_id))
+    rep.category_colors = {c.name: c.color for c in cats if c.color and len(c.color.lstrip("#")) == 6}
+    return rep
+
+
+def tint(hex_color: str, white: float) -> str:
+    """Lighten "#RRGGBB" towards white (0 = unchanged, 1 = white); returns "RRGGBB"."""
+    h = hex_color.lstrip("#")
+    rgb = [int(h[i:i + 2], 16) for i in (0, 2, 4)]
+    return "".join(f"{round(c + (255 - c) * white):02X}" for c in rgb)
+
+
+async def _build(db: AsyncSession, ctx: AuthContext, report_type: str, *, year: int | None, month: int | None,
+                 scope: str) -> Report:
     if report_type not in REPORT_TYPES:
         raise ValidationFailed(f"Unknown report type. Choose one of: {', '.join(sorted(REPORT_TYPES))}.")
     mine = scope != "household"
@@ -235,26 +252,82 @@ def _csv_safe(v):
 
 
 def to_xlsx(rep: Report) -> bytes:
+    """Excel report: bordered tables, live =SUM() totals, filters on the main table, frozen header,
+    rupee formats, fitted columns and print settings. No macros: everything uses built-in Excel features."""
     from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.table import Table, TableStyleInfo
+
+    tables = 0
+
+    def add_table(ws, top: int, bottom: int, ncols: int) -> None:
+        """Make the range a real Excel Table: filter and sort buttons on every heading."""
+        nonlocal tables
+        if bottom <= top:
+            return
+        tables += 1
+        t = Table(displayName=f"Table{tables}", ref=f"A{top}:{get_column_letter(ncols)}{bottom}")
+        t.tableStyleInfo = TableStyleInfo(name="TableStyleLight1", showRowStripes=False)
+        ws.add_table(t)
+
+    def color_categories(ws, top: int, bottom: int, ncols: int, columns: list) -> None:
+        """Soft tint of the category's own colour on the row, a stronger one on the Category cell."""
+        if "Category" not in columns or not rep.category_colors:
+            return
+        cidx = columns.index("Category") + 1
+        for r in range(top + 1, bottom + 1):
+            color = rep.category_colors.get(str(ws.cell(row=r, column=cidx).value or ""))
+            if not color:
+                continue
+            for col in range(1, ncols + 1):
+                ws.cell(row=r, column=col).fill = PatternFill("solid", fgColor=tint(color, 0.88))
+            cat = ws.cell(row=r, column=cidx)
+            cat.fill = PatternFill("solid", fgColor=tint(color, 0.55))
+            cat.font = Font(bold=True, color="22343C")
+
+    line = Side(style="thin", color="B7C9C7")
+    box = Border(left=line, right=line, top=line, bottom=line)
+    head_fill = PatternFill("solid", fgColor="2F6F73")
+    sub_fill = PatternFill("solid", fgColor="5E9C8F")
+    stripe = PatternFill("solid", fgColor="F7FAFA")
+    total_fill = PatternFill("solid", fgColor="E3EFEE")
+    rupee = '"₹"#,##0.00'
+
+    def value(c):
+        return float(c) if isinstance(c, Decimal) else _csv_safe(c)
+
+    def style_table(ws, top: int, bottom: int, ncols: int, fill, money: set[int], *, total: bool) -> None:
+        for r in range(top, bottom + 1):
+            for col in range(1, ncols + 1):
+                cell = ws.cell(row=r, column=col)
+                cell.border = box
+                if r == top:
+                    cell.font = Font(bold=True, color="FFFFFF")
+                    cell.fill = fill
+                    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                    continue
+                if col - 1 in money:
+                    cell.number_format = rupee
+                if total and r == bottom:
+                    cell.font = Font(bold=True)
+                    cell.fill = total_fill
+                elif (r - top) % 2 == 0:
+                    cell.fill = stripe
 
     wb = Workbook()
     ws = wb.active
     ws.title = "Report"
     ws.append([rep.title])
-    ws["A1"].font = Font(bold=True, size=14)
+    ws["A1"].font = Font(bold=True, size=14, color="22343C")
     ws.append([rep.subtitle, f"Generated {now_local():%d %b %Y %H:%M} IST"])
+    ws["A2"].font = ws["B2"].font = Font(color="6B7C83")
     ws.append([])
-    header_row = ws.max_row + 1
     ws.append(rep.columns)
-    for cell in ws[header_row]:
-        cell.font = Font(bold=True, color="FFFFFF")
-        cell.fill = PatternFill("solid", fgColor="2F6F73")
-        cell.alignment = Alignment(horizontal="center")
-    first = ws.max_row + 1
+    header_row = ws.max_row  # read after writing: openpyxl does not count an empty appended row
+    first = header_row + 1
     for r in rep.rows:
-        ws.append([float(c) if isinstance(c, Decimal) else _csv_safe(c) for c in r])
+        ws.append([value(c) for c in r])
     last = ws.max_row
     if rep.totals:
         totals = []
@@ -263,25 +336,44 @@ def to_xlsx(rep: Report) -> bytes:
                 col = get_column_letter(i + 1)
                 totals.append(f"=SUM({col}{first}:{col}{last})")  # live auto-sum in Excel
             else:
-                totals.append(float(c) if isinstance(c, Decimal) else c)
+                totals.append(value(c))
         ws.append(totals)
-        for cell in ws[ws.max_row]:
-            cell.font = Font(bold=True)
-    for i in rep.money_columns:
-        for row in ws.iter_rows(min_row=first, max_row=ws.max_row, min_col=i + 1, max_col=i + 1):
-            for cell in row:
-                cell.number_format = '"₹"#,##0.00'
+    ncols = len(rep.columns)
+    style_table(ws, header_row, ws.max_row, ncols, head_fill, rep.money_columns, total=bool(rep.totals))
+    color_categories(ws, header_row, last, ncols, rep.columns)
+    add_table(ws, header_row, last, ncols)  # the live =SUM() totals row stays just below the table
+
     for sec in rep.sections:
         ws.append([])
         ws.append([sec["title"]])
-        ws[ws.max_row][0].font = Font(bold=True)
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=12, color="245659")
+        top = ws.max_row + 1
         ws.append(sec["columns"])
+        money = {i for r in sec["rows"] for i, c in enumerate(r) if isinstance(c, Decimal)}
         for r in sec["rows"]:
-            ws.append([float(c) if isinstance(c, Decimal) else _csv_safe(c) for c in r])
-    for idx in range(1, len(rep.columns) + 2):
-        ws.column_dimensions[get_column_letter(idx)].width = 18
-    ws.column_dimensions["C"].width = 32
+            ws.append([value(c) for c in r])
+        style_table(ws, top, ws.max_row, len(sec["columns"]), sub_fill, money, total=False)
+        color_categories(ws, top, ws.max_row, len(sec["columns"]), sec["columns"])
+        add_table(ws, top, ws.max_row, len(sec["columns"]))
+
+    # Column widths that fit the content (within sensible limits).
+    widths: dict[int, int] = {}
+    for row in ws.iter_rows(min_row=header_row):
+        for cell in row:
+            if cell.value is None:
+                continue
+            text = f"₹{cell.value:,.2f}" if isinstance(cell.value, float) else str(cell.value)
+            widths[cell.column] = max(widths.get(cell.column, 0), len(text))
+    for col, w in widths.items():
+        ws.column_dimensions[get_column_letter(col)].width = min(max(w + 3, 10), 50)
     ws.freeze_panes = ws.cell(row=header_row + 1, column=1)
+
+    # Printing from Excel: landscape, fit to the page width, headings repeated on every page.
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_title_rows = f"{header_row}:{header_row}"
+    ws.print_options.horizontalCentered = True
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
@@ -380,6 +472,13 @@ def to_pdf(rep: Report) -> bytes:
             ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
             ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
         ]
+        if "Category" in columns and rep.category_colors:
+            # Category-wise colour: the Category cell gets a soft tint of that category's own app colour.
+            ci = columns.index("Category")
+            for ri, r in enumerate(rows, start=1):
+                hexc = rep.category_colors.get(str(r[ci]))
+                if hexc:
+                    style.append(("BACKGROUND", (ci, ri), (ci, ri), colors.HexColor("#" + tint(hexc, 0.7))))
         if totals:
             style += [("BACKGROUND", (0, -1), (-1, -1), c["total"]), ("LINEABOVE", (0, -1), (-1, -1), 0.8, c["brand"])]
         t.setStyle(TableStyle(style))
@@ -499,16 +598,24 @@ def to_pdf(rep: Report) -> bytes:
     return buf.getvalue()
 
 
+def download_name(title: str, at=None) -> str:
+    """File name for a download: <report>_<Month>_<DD-MM-YYYY>_<hh-mmAM>_IST (no characters Windows rejects),
+    e.g. monthly-report_December_07-12-2026_02-48PM_IST."""
+    at = at or now_local()
+    slug = "-".join("".join(c if c.isalnum() else " " for c in title.lower()).split())[:60] or "report"
+    return f"{slug}_{at:%B}_{at:%d-%m-%Y}_{at:%I-%M%p}_IST"
+
+
 async def render(rep: Report, fmt: str) -> tuple[bytes, str, str]:
     if fmt not in FORMATS:
         raise ValidationFailed("Format must be csv, xlsx, pdf or json.")
-    slug = "".join(c if c.isalnum() else "-" for c in rep.title.lower()).strip("-")[:60]
+    name = download_name(rep.title)
     if fmt == "csv":
-        return to_csv(rep), "text/csv; charset=utf-8", f"{slug}.csv"
+        return to_csv(rep), "text/csv; charset=utf-8", f"{name}.csv"
     if fmt == "xlsx":
         return (await asyncio.to_thread(to_xlsx, rep),
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", f"{slug}.xlsx")
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", f"{name}.xlsx")
     if fmt == "pdf":
-        return await asyncio.to_thread(to_pdf, rep), "application/pdf", f"{slug}.pdf"
+        return await asyncio.to_thread(to_pdf, rep), "application/pdf", f"{name}.pdf"
     raise ValidationFailed("Unsupported format")
 

@@ -247,3 +247,19 @@ def test_recurring_new_amount_from_a_date_and_year_by_year(client):
     # Removing the change goes back to one amount.
     r = admin.delete(f"{url}/amount-changes/{raise_on.isoformat()}")
     assert r.status_code == 200 and len(r.json()["amount_history"]) == 1
+
+
+def test_bank_transfer_method_and_report_file_name(client):
+    import re
+
+    admin = client.super_admin()
+    r = admin.post("/api/v1/expenses", json={"description": "School fee via NEFT", "amount": "15000",
+                                             "category_id": _cat(admin, "Education"), "payment_method": "BANK_TRANSFER",
+                                             "expense_date": today().isoformat()})
+    assert r.status_code == 201 and r.json()["payment_method"] == "BANK_TRANSFER"
+    rep = admin.get("/api/v1/reports", params={"type": "monthly", "format": "json", "scope": "household"}).json()
+    assert "Bank Transfer" in str(rep)
+    # Downloads are named <report>_<Month>_<DD-MM-YYYY>_<hh-mmAM/PM>_IST.<ext>
+    p = admin.get("/api/v1/reports", params={"type": "monthly", "format": "pdf", "scope": "household"})
+    name = p.headers["content-disposition"].split("''", 1)[1]
+    assert re.fullmatch(r"[a-z0-9-]+_[A-Z][a-z]+_\d{2}-\d{2}-\d{4}_\d{2}-\d{2}(AM|PM)_IST\.pdf", name), name

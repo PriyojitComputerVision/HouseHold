@@ -65,6 +65,7 @@ class PaymentMethod(StrEnum):
     DEBIT_CARD = "DEBIT_CARD"
     CREDIT_CARD = "CREDIT_CARD"
     NET_BANKING = "NET_BANKING"
+    BANK_TRANSFER = "BANK_TRANSFER"  # NEFT / RTGS / IMPS account-to-account transfer
     WALLET = "WALLET"
     CHEQUE = "CHEQUE"
     OTHER = "OTHER"
