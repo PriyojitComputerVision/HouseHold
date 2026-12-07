@@ -8,12 +8,22 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database.base import Base, JSONText, TimestampMixin, UTCDateTime
 
 
+def phone_context(user_id: int) -> str:
+    """Encryption context binding a phone ciphertext to its owner: copied onto another user it won't decrypt.
+    (Not a secret; the key comes from EMAIL_ENCRYPTION_KEY.)"""
+    return f"user:{user_id}:phone"
+
+
 class Household(Base, TimestampMixin):
     __tablename__ = "households"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     currency: Mapped[str] = mapped_column(String(3), default="INR", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Family contact: private video room (created automatically) and links admins paste once.
+    call_room: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    whatsapp_group_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    meet_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
 
 
 class User(Base, TimestampMixin):
@@ -21,7 +31,8 @@ class User(Base, TimestampMixin):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[str] = mapped_column(String(40), unique=True, nullable=False, index=True)  # login id
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
-    phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Phone number, encrypted at rest (AES-256-GCM) like e-mails; use the ``phone`` property.
+    phone_encrypted: Mapped[str | None] = mapped_column("phone", Text, nullable=True)
     date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)  # required for new accounts
     relationship_label: Mapped[str | None] = mapped_column(String(40), nullable=True)  # e.g. "Father", set by admins
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -43,6 +54,20 @@ class User(Base, TimestampMixin):
     emails: Mapped[list[UserEmail]] = relationship(
         back_populates="user", foreign_keys="UserEmail.user_id", lazy="selectin",
         order_by="(UserEmail.is_primary.desc(), UserEmail.id)", cascade="all, delete-orphan")
+
+    @property
+    def phone(self) -> str | None:
+        from app.core.crypto import decrypt
+
+        return decrypt(self.phone_encrypted, aad=phone_context(self.id)) if self.phone_encrypted else None
+
+    @phone.setter
+    def phone(self, value: str | None) -> None:
+        from app.core.crypto import encrypt
+
+        if value and self.id is None:
+            raise ValueError("Save the user before setting a phone number (it is bound to the user id).")
+        self.phone_encrypted = encrypt(value, aad=phone_context(self.id)) if value else None
 
     @property
     def email(self) -> str | None:

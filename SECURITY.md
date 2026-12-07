@@ -36,7 +36,7 @@ not the live site, and never access or change other people's data.
 
 - Role- and attribute-based access checks on every API route, with per-household isolation.
 - Argon2id passwords, HttpOnly cookie sessions with CSRF protection, and sign-in lockouts.
-- E-mail addresses encrypted at rest (AES-256-GCM) with a blind index for look-ups.
+- E-mail addresses (with a blind index for look-ups) and phone numbers encrypted at rest (AES-256-GCM).
 - Strict Content-Security-Policy (no inline scripts or styles); API docs disabled in production.
 - Every change is checked in CI with ruff, bandit, pip-audit, the test suite and a Docker build;
   Dependabot keeps dependencies up to date.

@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.v1 import auth, birthdays, expenses, finance, investments, notices, platform, users
+from app.api.v1 import auth, birthdays, expenses, family, finance, investments, notices, platform, users
 
 api_router = APIRouter(prefix="/api/v1")
 for r in (
@@ -8,7 +8,7 @@ for r in (
     expenses.receipts_router, expenses.categories_router, finance.budgets_router, finance.recurring_router,
     finance.analytics_router, platform.sheets_router, platform.ml_router, platform.reports_router,
     platform.audit_router, platform.notifications_router, platform.config_router, investments.router,
-    notices.router, birthdays.router,
+    notices.router, birthdays.router, family.router,
 ):
     api_router.include_router(r)
 

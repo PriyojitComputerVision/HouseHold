@@ -96,3 +96,73 @@ def test_admin_sets_optional_relationship(client):
     up = member.get("/api/v1/birthdays").json()["upcoming"]
     assert any(b["relationship"] == "Father" for b in up)
     assert admin.patch(f"/api/v1/users/{pk}", json={"relationship": ""}).json()["relationship"] is None
+
+
+def test_family_call_links_numbers_and_admin_links(client):
+    admin = client.super_admin()
+    member = client.make_user(admin, "famcall")
+    mid = next(u["id"] for u in admin.get("/api/v1/users").json() if u["user_id"] == "famcall")
+    # A 10-digit Indian number gets +91; bad numbers are refused; admins can set a member's number.
+    assert member.patch("/api/v1/auth/me", json={"phone": "98765 43210"}).json()["phone"] == "+919876543210"
+    assert member.patch("/api/v1/auth/me", json={"phone": "12ab"}).status_code == 422
+    assert admin.patch(f"/api/v1/users/{mid}", json={"phone": "+44 7700 900123"}).json()["phone"] == "+447700900123"
+    f = admin.get("/api/v1/family").json()
+    m = next(x for x in f["members"] if x["id"] == mid)
+    assert m["tel_url"] == "tel:+447700900123" and m["whatsapp_url"] == "https://wa.me/447700900123"
+    # The private video room is created automatically and stays the same.
+    room = f["links"]["video_call_url"]
+    assert room.startswith("https://meet.jit.si/Family") and member.get("/api/v1/family").json()["links"]["video_call_url"] == room
+    assert f["links"]["new_meet_url"] == "https://meet.google.com/new"
+    # Only admins set the WhatsApp group / Meet links; links are checked.
+    assert member.put("/api/v1/family/links", json={"whatsapp_group_url": "https://chat.whatsapp.com/AbC123"}).status_code == 403
+    assert admin.put("/api/v1/family/links", json={"whatsapp_group_url": "https://evil.example/x"}).status_code == 422
+    r = admin.put("/api/v1/family/links", json={"whatsapp_group_url": "https://chat.whatsapp.com/AbC123",
+                                                 "meet_url": "https://meet.google.com/abc-defg-hij"}).json()
+    assert r["whatsapp_group_url"] == "https://chat.whatsapp.com/AbC123" and r["meet_url"].endswith("abc-defg-hij")
+    assert admin.put("/api/v1/family/links", json={"new_video_room": True}).json()["video_call_url"] != room
+    # Numbers are encrypted at rest.
+    stored = client.call(_raw_phone, mid)
+    assert stored.startswith("v1:") and "7700" not in stored
+    # Bound to its owner: the same ciphertext does not decrypt as another user's number.
+    import pytest
+
+    from app.core.crypto import DecryptionError, decrypt
+    from app.models.user import phone_context
+
+    assert decrypt(stored, aad=phone_context(mid)) == "+447700900123"
+    with pytest.raises(DecryptionError):
+        decrypt(stored, aad=phone_context(mid + 1))
+
+
+async def _raw_phone(user_pk):
+    from sqlalchemy import text
+
+    from app.database.session import SessionLocal
+
+    async with SessionLocal() as db:
+        return await db.scalar(text("SELECT phone FROM users WHERE id = :i"), {"i": user_pk})
+
+
+def test_conference_call_everyone_by_default_and_choices(client):
+    admin = client.super_admin()
+    a = client.make_user(admin, "confa")
+    b = client.make_user(admin, "confb")
+    ids = {u["user_id"]: u["id"] for u in admin.get("/api/v1/users").json()}
+
+    def calls(api):
+        return [n for n in api.get("/api/v1/notifications").json()["items"] if n["type"] == "call"]
+
+    # Default: everyone else in the household is invited to a fresh private room.
+    r = admin.post("/api/v1/family/conference", json={}).json()
+    assert r["url"].startswith("https://meet.jit.si/FamilyCall") and len(r["invited"]) == 2
+    assert calls(a)[0]["link"] == r["url"] and calls(b)
+    # Only the chosen people; voice-only starts with cameras off; any member can start a call.
+    r2 = a.post("/api/v1/family/conference", json={"member_ids": [ids["confb"]], "audio_only": True}).json()
+    assert r2["invited"] == ["Confb User"] and r2["url"].endswith("#config.startWithVideoMuted=true")
+    assert len(calls(b)) == 2 and len(calls(admin)) == 0
+    # WhatsApp group / Meet need their links saved by an admin first.
+    assert admin.post("/api/v1/family/conference", json={"method": "whatsapp"}).status_code == 422
+    admin.put("/api/v1/family/links", json={"whatsapp_group_url": "https://chat.whatsapp.com/Grp1"})
+    r3 = admin.post("/api/v1/family/conference", json={"method": "whatsapp"}).json()
+    assert r3["url"] == "https://chat.whatsapp.com/Grp1" and "WhatsApp" in calls(a)[0]["title"]
+    assert admin.post("/api/v1/family/conference", json={"member_ids": [999999]}).status_code == 422

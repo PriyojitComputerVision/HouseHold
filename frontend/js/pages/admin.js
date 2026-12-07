@@ -112,6 +112,7 @@ async function manageUser(pk) {
   const hhSel = me.is_super_admin ? select("hh", households.map((x) => [x.id, x.name]), u.household_id) : null;
   const dob = dobInput(u.date_of_birth);
   const rel = relInput(u.relationship);
+  const mobile = h("input", { type: "tel", inputmode: "tel", maxlength: "25", value: u.phone || "", placeholder: "98765 43210", "aria-label": "Mobile number" });
   const newEmail = h("input", { type: "email", placeholder: "new.address@example.com", "aria-label": "New email" });
   const makePrimary = h("input", { type: "checkbox", checked: true });
   const merge = h("input", { type: "checkbox" });
@@ -127,6 +128,10 @@ async function manageUser(pk) {
     h("div", { class: "row" }, dob, act("Save birthday", async () => {
       if (!dob.value) return toast("Pick the date of birth first.", "error");
       await api.patch(`/users/${pk}`, { date_of_birth: dob.value }); toast("Birthday saved.", "success"); refresh();
+    })),
+    h("h3", null, "Mobile number"),
+    h("div", { class: "row" }, mobile, act("Save number", async () => {
+      await api.patch(`/users/${pk}`, { phone: mobile.value.trim() }); toast("Number saved.", "success"); refresh();
     })),
     h("h3", null, "Relationship in the family"),
     h("div", { class: "row" }, rel, act("Save relationship", async () => {

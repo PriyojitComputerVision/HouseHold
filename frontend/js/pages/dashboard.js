@@ -3,7 +3,7 @@ import { api, onBroadcast } from "../api.js";
 import { bars, doughnut, line } from "../charts.js";
 import { initShell, run } from "../shell.js";
 import { noticeCard } from "./notices.js";
-import { $, bar, clear, fmtDate, h, money, pct, select, signedPct, toNum } from "../ui.js";
+import { $, bar, clear, dialog, errorText, field, fmtDate, h, money, pct, select, signedPct, toast, toNum } from "../ui.js";
 
 let state = { year: null, month: null, category_id: "" };
 let cats = [];
@@ -108,6 +108,102 @@ async function loadBirthdays(me) {
       h("a", { href: "/admin.html#users" }, "add them in Administration"), ".") : null));
 }
 
+// Family: one-tap phone call / WhatsApp for every member, the family WhatsApp group and video calls.
+// tel: links open the phone's dialler with the number filled in (one tap on Call dials it).
+async function loadFamily(me) {
+  const f = await api.get("/family").catch(() => null);
+  if (!f) return;
+  const isAdmin = me.permissions.includes("users.manage");
+  const L = f.links;
+  const ext = { target: "_blank", rel: "noopener noreferrer" };
+  const others = f.members.filter((m) => !m.you);
+  const mine = f.members.find((m) => m.you);
+  const settings = isAdmin ? familySettings(L) : null;
+  clear($("#family"), h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", null, "👨‍👩‍👧 Family"),
+      settings ? h("button", { class: "btn small ghost", type: "button", onclick: () => { settings.hidden = !settings.hidden; } }, "⚙️ Links") : null),
+    h("div", { class: "row", style: { flexWrap: "wrap" } },
+      h("button", { class: "btn primary", type: "button", onclick: () => conferenceDialog(f) }, "📞 Start a conference call"),
+      h("a", { class: "btn", href: L.video_call_url, ...ext }, "🎥 Family video room"),
+      h("a", { class: "btn", href: L.meet_url || L.new_meet_url, ...ext }, L.meet_url ? "📹 Family Google Meet" : "📹 New Google Meet"),
+      L.whatsapp_group_url ? h("a", { class: "btn", href: L.whatsapp_group_url, ...ext }, "💬 Family WhatsApp group") : null),
+    h("p", { class: "muted", style: { margin: ".4rem 0" } }, "The video call link is private to your family and always the same; share it only with family."),
+    mine && !mine.has_phone ? h("div", { class: "alert info" }, "Add your mobile number in ", h("a", { href: "/profile.html" }, "My profile"),
+      " so the family can call or WhatsApp you.") : null,
+    others.length ? h("ul", { class: "birthday-list" }, others.map((m) => h("li", { class: "row" },
+      h("div", null, h("strong", null, m.name), m.relationship ? h("span", { class: "muted" }, ` (${m.relationship})`) : null,
+        h("div", { class: "muted" }, m.phone || "No number yet")),
+      h("span", { class: "spacer" }),
+      m.tel_url ? h("a", { class: "btn small primary", href: m.tel_url, "aria-label": `Call ${m.name}` }, "📞 Call") : null,
+      m.whatsapp_url ? h("a", { class: "btn small", href: m.whatsapp_url, ...ext, "aria-label": `WhatsApp ${m.name}` }, "💬 WhatsApp") : null))) : null,
+    others.some((m) => m.tel_url) ? h("p", { class: "muted", style: { fontSize: ".9rem" } },
+      "On a phone, Call opens the dialler with the number ready. On a laptop it works through Windows Phone Link (or iPhone/FaceTime on a Mac) linked to your mobile.") : null,
+    f.missing_phone && f.missing_phone.length ? h("p", { class: "muted" }, `No number yet for ${f.missing_phone.join(", ")} — add it in `,
+      h("a", { href: "/admin.html#users" }, "Administration"), " (Manage).") : null,
+    settings));
+}
+
+// Conference call: everyone is ticked by default; untick anyone, choose video or voice, and start.
+// The chosen members get an in-app notification with the join link; it can also be shared on WhatsApp.
+function conferenceDialog(f) {
+  const others = f.members.filter((m) => !m.you);
+  const boxes = others.map((m) => ({ m, box: h("input", { type: "checkbox", checked: true }) }));
+  const voice = h("input", { type: "checkbox" });
+  const methods = [["app", "📞 App call (video or voice, free, no account)"],
+    ...(f.links.whatsapp_group_url ? [["whatsapp", "💬 WhatsApp group call"]] : []),
+    ...(f.links.meet_url ? [["meet", "📹 Google Meet"]] : [])];
+  const how = select("method", methods, "app", { "aria-label": "Call with" });
+  const all = (v) => boxes.forEach((b) => { b.box.checked = v; });
+  dialog({
+    title: "Conference call",
+    body: h("div", { class: "stack" },
+      h("p", { class: "muted" }, "Everyone is added. Untick anyone you do not want to call."),
+      h("div", { class: "row" }, h("button", { class: "btn small ghost", type: "button", onclick: () => all(true) }, "Select all"),
+        h("button", { class: "btn small ghost", type: "button", onclick: () => all(false) }, "Clear")),
+      others.length ? boxes.map(({ m, box }) => h("label", { class: "check" }, box, m.name, m.relationship ? ` (${m.relationship})` : ""))
+        : h("p", { class: "muted" }, "No one else in the family yet."),
+      field("Call with", how, methods.length < 3 ? "WhatsApp group and Google Meet appear here once an admin saves their links (Family → ⚙️ Links)." : ""),
+      h("label", { class: "check" }, voice, "Voice only (cameras off at the start)")),
+    actions: [{ label: "Cancel" }, { label: "Start call", kind: "primary", handler: async () => {
+      const ids = boxes.filter((b) => b.box.checked).map((b) => b.m.id);
+      if (!ids.length) { toast("Choose at least one person.", "error"); return false; }
+      try {
+        const r = await api.post("/family/conference", { member_ids: ids, audio_only: voice.checked, method: how.value });
+        window.open(r.url, "_blank", "noopener");
+        const waGroup = f.links.whatsapp_group_url;
+        dialog({
+          title: "Call started",
+          body: h("div", { class: "stack" },
+            h("p", null, `${r.invited.join(", ")} ${r.invited.length === 1 ? "has" : "have"} been notified in the app.`),
+            r.method === "whatsapp" ? h("p", null, "In the WhatsApp group, tap the 📞 or 📹 button to start the group call.") : null,
+            h("p", { class: "muted" }, "To reach them faster, also send the link on WhatsApp:")),
+          actions: [
+            { label: "💬 Send on WhatsApp", handler: () => { window.open(`https://wa.me/?text=${encodeURIComponent(r.share_text)}`, "_blank", "noopener"); return false; } },
+            waGroup ? { label: "Open family group", handler: () => { window.open(waGroup, "_blank", "noopener"); return false; } } : null,
+            { label: "Join the call", kind: "primary", handler: () => { window.open(r.url, "_blank", "noopener"); } },
+          ].filter(Boolean),
+        });
+      } catch (err) { toast(errorText(err), "error"); return false; }
+    } }],
+  });
+}
+
+// Admins: the family WhatsApp group invite link, a fixed Google Meet link, and a new video-call link if needed.
+function familySettings(L) {
+  const wa = h("input", { type: "url", value: L.whatsapp_group_url || "", placeholder: "https://chat.whatsapp.com/…", "aria-label": "WhatsApp group invite link" });
+  const meet = h("input", { type: "url", value: L.meet_url || "", placeholder: "https://meet.google.com/abc-defg-hij", "aria-label": "Google Meet link" });
+  const save = (body, msg) => async (e) => {
+    const btn = e.currentTarget; btn.disabled = true;
+    try { await api.put("/family/links", body()); toast(msg, "success"); loadFamily(await api.get("/auth/me")); } catch (err) { toast(errorText(err), "error"); } finally { btn.disabled = false; }
+  };
+  return h("div", { class: "stack", hidden: true, style: { marginTop: ".8rem" } },
+    h("label", null, "Family WhatsApp group invite link (WhatsApp → group → Invite via link → Copy)"), wa,
+    h("label", null, "Fixed Google Meet link (optional; otherwise each call opens a new Meet)"), meet,
+    h("div", { class: "row" },
+      h("button", { class: "btn primary", type: "button", onclick: save(() => ({ whatsapp_group_url: wa.value.trim(), meet_url: meet.value.trim() }), "Links saved.") }, "Save links"),
+      h("button", { class: "btn ghost", type: "button", onclick: save(() => ({ new_video_room: true }), "New video-call link made. The old one no longer belongs to the family.") }, "New video-call link")));
+}
+
 async function main() {
   const me = await initShell();
   const [months, categories] = await Promise.all([api.get("/analytics/months"), api.get("/categories")]);
@@ -129,6 +225,7 @@ async function main() {
       h("a", { class: "btn primary big", href: "/add-expense.html" }, "➕ Add expense")),
     h("div", { id: "notices" }),
     h("div", { id: "birthdays" }),
+    h("div", { id: "family" }),
     h("div", { id: "cards", class: "grid cols-3" }),
     h("div", { class: "card no-print", style: { marginTop: "1rem" } },
       h("div", { class: "row" }, h("label", { class: "sr-only", for: "p" }, "Period"), Object.assign(monthSel, { id: "p", style: "max-width:14rem" }),
@@ -145,7 +242,7 @@ async function main() {
     h("div", { class: "card", id: "bvaChartCard" }, h("h2", null, "Budget vs spent (this month)"),
       h("p", { id: "bvaNote", class: "muted" }),
       h("div", { class: "chart-box" }, h("canvas", { id: "bvaChart", role: "img", "aria-label": "Budget versus spent" }))));
-  await Promise.all([load(), loadNotices(), loadBirthdays(me)]);
+  await Promise.all([load(), loadNotices(), loadBirthdays(me), loadFamily(me)]);
   onBroadcast((m) => { if (m.type === "expenses-changed") load(); });
 }
 

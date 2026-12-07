@@ -158,10 +158,9 @@ async def update_profile(db: AsyncSession, ctx: AuthContext, target: User, *, fu
     if full_name is not None:
         target.full_name = validate_full_name(full_name)
     if phone is not None:
-        phone = phone.strip()
-        if phone and not all(c.isdigit() or c in "+- " for c in phone) or len(phone) > 20:
-            raise ValidationFailed("Please enter a valid phone number.")
-        target.phone = phone or None
+        from app.services.family_service import normalize_phone
+
+        target.phone = normalize_phone(phone)  # "" clears it; 10-digit Indian numbers get +91
     if date_of_birth is not None:
         target.date_of_birth = validate_date_of_birth(date_of_birth)
     if relationship is not None:  # set by admins only (the /auth/me route never passes it); "" clears it

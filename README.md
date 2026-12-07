@@ -46,6 +46,15 @@ while the app wakes up.
 - **Birthdays:** date of birth for everyone (required for new users; admins fill in missing ones and
   can note the relationship: Father, Mother, Wife, Son, Daughter). Home lists upcoming birthdays with
   an "Add to Google Calendar" link, and the family gets a reminder 7 days before.
+- **Family calls (free):** on Home, every member has 📞 Call (opens the phone's dialler with the
+  number ready; on a laptop it goes through Windows Phone Link / iPhone Continuity) and 💬 WhatsApp.
+  - **Conference call:** everyone is selected by default (untick anyone), then call with the app
+    (a new private Jitsi video/voice room), the family WhatsApp group or a family Google Meet link. The
+    chosen people get an in-app notification with the join link, which can also be shared on WhatsApp.
+  - A private family video room is created automatically; admins can save the WhatsApp group invite
+    link and a fixed Meet link, and make a new video-room link.
+  - Mobile numbers are set in My profile (or by admins), get +91 added for 10-digit Indian numbers,
+    are encrypted at rest (AES-256-GCM, bound to their owner) and are visible only within the household.
 - **Notices:** admins post important messages for everyone (info / important / urgent, pinned,
   with start and end dates). Unread notices appear at the top of Home.
 - **Administration:**
@@ -59,7 +68,8 @@ while the app wakes up.
 - **Security:**
   - Access control: role- and attribute-based checks on every API, and per-household isolation.
   - Passwords and sessions: Argon2id passwords, HttpOnly cookie sessions with CSRF protection and lockouts.
-  - E-mail addresses are encrypted at rest (AES-256-GCM).
+  - E-mail addresses and phone numbers are encrypted at rest (AES-256-GCM), with the existing
+    `EMAIL_ENCRYPTION_KEY`; each phone number is bound to its owner.
   - Strict Content-Security-Policy with no `'unsafe-inline'` (styles are set through the CSSOM).
   - The interactive API docs (`/api/docs`, `/api/redoc`, `/api/openapi.json`) are switched off in
     production; they are available when running locally.
