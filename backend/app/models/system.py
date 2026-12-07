@@ -74,6 +74,8 @@ class GoogleSheetsConfig(Base, TimestampMixin):
     last_success_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_error_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    # Checkpoint: {sheet title: fingerprint of the content last written}; unchanged sheets are skipped.
+    sheet_checkpoints: Mapped[dict | None] = mapped_column(JSONText, nullable=True)
     updated_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
 
 

@@ -29,6 +29,7 @@ dependencies = [
     "cryptography>=51.0.1",
     "asyncpg>=0.32.0",
     "boto3>=1.44.19",
+    "tenacity>=9.2.1",
 ]
 
 [dependency-groups]

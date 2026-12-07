@@ -52,13 +52,17 @@ while the app wakes up.
   - Approve sign-ups, roles and fine-grained permissions.
   - Delete users, either keeping their records or removing them too.
   - Password help, categories, Google Sheets sync, an activity (audit) log, and ML model approval/rollback.
-  - Google Sheets: updated after every change and fully refreshed every night at 12 AM IST
+  - Google Sheets: edits are batched, only changed rows are written (row checkpoints), requests are
+    paced and retried (tenacity) to stay inside Google's quota, failed items are rewritten
+    automatically, and the sheet is checked every night at 12 AM IST
     (setup guide: [docs/google-sheets.md](docs/google-sheets.md)).
 - **Security:**
   - Access control: role- and attribute-based checks on every API, and per-household isolation.
   - Passwords and sessions: Argon2id passwords, HttpOnly cookie sessions with CSRF protection and lockouts.
   - E-mail addresses are encrypted at rest (AES-256-GCM).
-  - Strict Content-Security-Policy.
+  - Strict Content-Security-Policy with no `'unsafe-inline'` (styles are set through the CSSOM).
+  - The interactive API docs (`/api/docs`, `/api/redoc`, `/api/openapi.json`) are switched off in
+    production; they are available when running locally.
 
 **Who can do what:**
 

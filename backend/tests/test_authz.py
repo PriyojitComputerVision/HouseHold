@@ -202,3 +202,19 @@ def test_only_admins_delete_users_and_optionally_their_records(client):
     assert "del_purge" not in {u["user_id"] for u in admin.get("/api/v1/users").json()}
     logs = admin.get("/api/v1/audit-logs", params={"action": "user.delete"}).json()["items"]
     assert len(logs) == 2
+
+
+def test_production_hides_api_docs_and_csp_has_no_unsafe_inline(client):
+    from app.core.config import get_settings
+    from app.main import create_app
+    from app.middleware.security import build_csp
+
+    assert "unsafe-inline" not in build_csp() and "unsafe-eval" not in build_csp()
+    s = get_settings()
+    before = s.environment
+    try:
+        object.__setattr__(s, "environment", "production")
+        prod = create_app()
+        assert prod.docs_url is None and prod.redoc_url is None and prod.openapi_url is None
+    finally:
+        object.__setattr__(s, "environment", before)

@@ -94,6 +94,11 @@ class Settings(BaseSettings):
     worker_enabled: bool = True
     worker_poll_seconds: float = 5.0
 
+    # Google Sheets quota protection (Google allows 60 requests a minute per user)
+    sheets_min_request_interval_seconds: float = 1.2   # pacing between API requests (at most 50 a minute)
+    sheets_batch_window_seconds: float = 15.0          # wait for a burst of edits to finish, then sync once
+    sheets_retry_attempts: int = 5                     # tenacity retries on 429 / 5xx / network errors
+
     @field_validator("ssl_certfile", "ssl_keyfile", "google_service_account_file", "google_client_id",
                      "neon_auth_url", "neon_auth_jwks_url", "s3_bucket", "aws_endpoint_url_s3", "aws_access_key_id",
                      "aws_secret_access_key", "aws_region", "email_encryption_key", "super_admin_email",

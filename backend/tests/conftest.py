@@ -31,6 +31,7 @@ os.environ.update({
     "GOOGLE_CLIENT_ID": "test-client-id.apps.googleusercontent.com", "NEON_AUTH_URL": "", "NEON_AUTH_JWKS_URL": "",
     "GOOGLE_SERVICE_ACCOUNT_FILE": "", "COOKIE_SECURE": "false", "FORCE_HTTPS": "false", "SSL_CERTFILE": "",
     "SSL_KEYFILE": "", "DATABASE_SSL_VERIFY": "false", "S3_BUCKET": "",
+    "SHEETS_BATCH_WINDOW_SECONDS": "0", "SHEETS_MIN_REQUEST_INTERVAL_SECONDS": "0",
 })
 
 from sqlalchemy import text  # noqa: E402

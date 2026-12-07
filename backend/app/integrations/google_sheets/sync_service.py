@@ -9,7 +9,10 @@ Worksheets maintained in the household spreadsheet:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import re
 from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal
@@ -37,8 +40,6 @@ log = logging.getLogger("app.sheets")
 ALL_SHEET = "All Expenses"
 HEADER = ["Expense ID", "Date", "Description", "Category", "Subcategory", "Paid By", "Payment Method", "Amount",
           "Created By"]
-TOTAL_LABEL_CELL = "K1"
-TOTAL_VALUE_CELL = "L1"
 
 
 def row_for(e: Expense) -> list:
@@ -48,103 +49,83 @@ def row_for(e: Expense) -> list:
             float(e.amount), e.created_by.full_name if e.created_by else ""]
 
 
+MONTH_TITLE = re.compile(r"^(January|February|March|April|May|June|July|August|September|October|November|"
+                         r"December) \d{4}$")
+SUMMARY_SHEETS = ("Dashboard", "Categories", "Annual Summary")
+
+
+def _with_total(header: list) -> list:
+    """Header row with the auto-sum of the Amount column beside the table (K1:L1)."""
+    return [*header, "", "Total (auto-sum)", "=SUM(H2:H)"]
+
+
+def _row_hash(title: str, row: list) -> str:
+    """Checkpoint of one row. The Dashboard's "last updated" time is ignored, so it alone never causes a write."""
+    if title == "Dashboard" and row and row[0] == "Last updated (IST)":
+        row = [row[0]]
+    return hashlib.sha256(json.dumps(row, default=str, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def _blocks(indices: list[int]) -> list[tuple[int, int]]:
+    """Consecutive row indices grouped into (first, last) blocks."""
+    out: list[tuple[int, int]] = []
+    for i in indices:
+        if out and i == out[-1][1] + 1:
+            out[-1] = (out[-1][0], i)
+        else:
+            out.append((i, i))
+    return out
+
+
 class SheetWriter:
+    """Writes only the data that changed since the last checkpoint: changed rows of changed sheets, in a
+    few batched requests (at most 3 writes per sync, whatever its size), far below Google's quota.
+    Checkpoints are saved only after a successful write, so anything that failed is written again."""
+
     def __init__(self, client: SheetsClient):
         self.client = client
-        self._ids: dict[str, int] | None = None
+        self.written: dict[str, int] = {}  # sheet title -> rows written (for logs and tests)
 
-    async def ids(self) -> dict[str, int]:
-        if self._ids is None:
-            self._ids = await self.client.sheet_ids()
-        return self._ids
-
-    async def ensure(self, title: str, header: list | None = HEADER) -> int:
-        ids = await self.ids()
-        if title not in ids:
-            ids[title] = await self.client.add_sheet(title)
-            if header:
-                await self.client.update_values(a1(title, "A1"), [header])
-                await self._total_formula(title)
-        return ids[title]
-
-    async def _total_formula(self, title: str) -> None:
-        # Auto-sum of the Amount column, kept beside the table.
-        await self.client.update_values(a1(title, f"{TOTAL_LABEL_CELL}:{TOTAL_VALUE_CELL}"),
-                                        [["Total (auto-sum)", "=SUM(H2:H)"]])
-
-    async def find_row(self, title: str, code: str) -> int | None:
-        col = await self.client.get_values(a1(title, "A1:A"))
-        for i, row in enumerate(col, start=1):
-            if row and row[0] == code:
-                return i
-        return None
-
-    async def upsert(self, title: str, e: Expense) -> None:
-        sheet_id = await self.ensure(title)
-        code = expense_service.expense_code(e)
-        idx = await self.find_row(title, code)
-        if idx:
-            await self.client.update_values(a1(title, f"A{idx}:I{idx}"), [row_for(e)])
-        else:
-            await self.client.append_values(a1(title, "A:I"), [row_for(e)])
-        await self.sort(sheet_id)
-
-    async def remove(self, title: str, code: str) -> None:
-        ids = await self.ids()
-        if title not in ids:
-            return
-        idx = await self.find_row(title, code)
-        if idx and idx > 1:
-            await self.client.batch_update([{"deleteDimension": {"range": {
-                "sheetId": ids[title], "dimension": "ROWS", "startIndex": idx - 1, "endIndex": idx}}}])
-
-    async def sort(self, sheet_id: int) -> None:
-        await self.client.batch_update([{"sortRange": {
-            "range": {"sheetId": sheet_id, "startRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 9},
-            "sortSpecs": [{"dimensionIndex": 1, "sortOrder": "ASCENDING"}, {"dimensionIndex": 0, "sortOrder": "ASCENDING"}],
-        }}])
-
-    async def rewrite(self, title: str, header: list, rows: list[list], *, total: bool = True) -> None:
-        await self.ensure(title, header=None)
-        await self.client.clear(a1(title, "A:Z"))
-        await self.client.update_values(a1(title, "A1"), [header, *rows])
-        if total:
-            await self._total_formula(title)
-
-
-async def _load_expense(db: AsyncSession, expense_id: int) -> Expense | None:
-    return await db.get(Expense, expense_id)
-
-
-async def _sync_upsert(db: AsyncSession, w: SheetWriter, cfg: GoogleSheetsConfig, expense_id: int) -> None:
-    e = await _load_expense(db, expense_id)
-    if e is None or e.deleted_at is not None:
-        await _sync_delete(db, w, cfg, expense_id)
-        return
-    code = expense_service.expense_code(e)
-    mapping = await db.get(SheetsExpenseMap, e.id)
-    month_title = month_label(e.expense_date.year, e.expense_date.month)
-    if cfg.monthly_sheets:
-        if mapping and mapping.sheet_title != month_title:
-            await w.remove(mapping.sheet_title, code)  # the expense moved to a different month
-        await w.upsert(month_title, e)
-    if cfg.all_in_one_sheet:
-        await w.upsert(ALL_SHEET, e)
-    if mapping is None:
-        db.add(SheetsExpenseMap(expense_id=e.id, household_id=e.household_id, sheet_title=month_title,
-                                synced_at=utcnow()))
-    else:
-        mapping.sheet_title = month_title
-        mapping.synced_at = utcnow()
-
-
-async def _sync_delete(db: AsyncSession, w: SheetWriter, cfg: GoogleSheetsConfig, expense_id: int) -> None:
-    code = f"EXP-{expense_id:06d}"
-    mapping = await db.get(SheetsExpenseMap, expense_id)
-    if mapping:
-        await w.remove(mapping.sheet_title, code)
-        await db.delete(mapping)
-    await w.remove(ALL_SHEET, code)
+    async def write_changed(self, sheets: dict[str, list[list]], checkpoints: dict, *,
+                            force: bool = False) -> dict[str, list[str]]:
+        existing = await self.client.sheet_ids()                       # 1 read
+        new_cp: dict[str, list[str]] = {}
+        clears: list[str] = []
+        data: list[tuple[str, list[list]]] = []
+        missing = [t for t in sheets if t not in existing]
+        for title, rows in sheets.items():
+            hashes = [_row_hash(title, r) for r in rows]
+            new_cp[title] = hashes
+            old = checkpoints.get(title)
+            width = max((len(r) for r in rows), default=1)
+            padded = [list(r) + [""] * (width - len(r)) for r in rows]  # "" also clears leftover cells
+            if force or title in missing or not isinstance(old, list):
+                clears.append(a1(title, "A:Z"))
+                if rows:
+                    data.append((a1(title, "A1"), padded))
+                self.written[title] = len(rows)
+                continue
+            changed = [i for i, h in enumerate(hashes) if i >= len(old) or old[i] != h]
+            if title == "Dashboard" and changed and len(rows) > 1:
+                changed = sorted(set(changed) | {1})  # refresh "last updated" whenever the dashboard changes
+            for first, last in _blocks(changed):
+                data.append((a1(title, f"A{first + 1}"), padded[first:last + 1]))
+            if len(old) > len(rows):
+                clears.append(a1(title, f"A{len(rows) + 1}:Z{len(old)}"))  # rows that disappeared
+            if changed or len(old) > len(rows):
+                self.written[title] = len(changed)
+        # Month tabs we wrote before that no longer have expenses are emptied.
+        for title in existing:
+            if title not in sheets and MONTH_TITLE.match(title) and (force or title in checkpoints):
+                clears.append(a1(title, "A:Z"))
+                self.written[title] = 0
+        if missing:
+            await self.client.add_sheets(missing)                      # 1 write
+        if clears:
+            await self.client.values_batch_clear(clears)               # 1 write
+        if data:
+            await self.client.values_batch_update(data)                # 1 write
+        return new_cp
 
 
 async def _household_expenses(db: AsyncSession, household_id: int) -> list[Expense]:
@@ -153,33 +134,7 @@ async def _household_expenses(db: AsyncSession, household_id: int) -> list[Expen
                                   .order_by(Expense.expense_date, Expense.id))).unique())
 
 
-async def full_resync(db: AsyncSession, w: SheetWriter, cfg: GoogleSheetsConfig) -> int:
-    """Dump everything: rewrite the All Expenses sheet and every monthly sheet from the database."""
-    expenses = await _household_expenses(db, cfg.household_id)
-    if cfg.all_in_one_sheet:
-        await w.rewrite(ALL_SHEET, HEADER, [row_for(e) for e in expenses])
-    if cfg.monthly_sheets:
-        by_month: dict[tuple[int, int], list[Expense]] = defaultdict(list)
-        for e in expenses:
-            by_month[(e.expense_date.year, e.expense_date.month)].append(e)
-        for (y, m), items in sorted(by_month.items()):
-            await w.rewrite(month_label(y, m), HEADER, [row_for(e) for e in items])
-    existing = {m.expense_id: m for m in await db.scalars(
-        select(SheetsExpenseMap).where(SheetsExpenseMap.household_id == cfg.household_id))}
-    for e in expenses:
-        title = month_label(e.expense_date.year, e.expense_date.month)
-        if e.id in existing:
-            existing.pop(e.id).sheet_title = title
-        else:
-            db.add(SheetsExpenseMap(expense_id=e.id, household_id=e.household_id, sheet_title=title, synced_at=utcnow()))
-    for stale in existing.values():
-        await db.delete(stale)
-    return len(expenses)
-
-
-async def refresh_summaries(db: AsyncSession, w: SheetWriter, household_id: int) -> None:
-    expenses = await _household_expenses(db, household_id)
-    cats = {c.id: c.name for c in await db.scalars(select(Category).where(Category.household_id == household_id))}
+def _summaries(expenses: list[Expense], cats: dict[int, str]) -> dict[str, list[list]]:
     t = today()
     by_year_month: dict[tuple[int, int], Decimal] = defaultdict(Decimal)
     by_cat_month: dict[tuple[int, int], Decimal] = defaultdict(Decimal)
@@ -197,51 +152,98 @@ async def refresh_summaries(db: AsyncSession, w: SheetWriter, household_id: int)
         ["Total transactions (all time)", len(expenses)],
         ["Total spent (all time)", float(sum((e.amount for e in expenses), Decimal(0)))],
     ]
-    await w.rewrite("Dashboard", dashboard[0], dashboard[1:], total=False)
     months = list(range(1, 13))
     cat_rows = []
     for cid, name in sorted(cats.items(), key=lambda kv: kv[1]):
         vals = [float(by_cat_month.get((cid, m), 0)) for m in months]
         if any(vals):
             cat_rows.append([name, *vals, sum(vals)])
-    await w.rewrite("Categories", [f"Category ({t.year})", *[month_label(t.year, m)[:3] for m in months], "Total"],
-                    cat_rows, total=False)
     years = sorted({y for y, _ in by_year_month})
     annual = [[y, *[float(by_year_month.get((y, m), 0)) for m in months],
                float(sum((by_year_month.get((y, m), Decimal(0)) for m in months), Decimal(0)))] for y in years]
-    await w.rewrite("Annual Summary", ["Year", *[month_label(2000, m)[:3] for m in months], "Total"], annual, total=False)
+    return {
+        "Dashboard": dashboard,
+        "Categories": [[f"Category ({t.year})", *[month_label(t.year, m)[:3] for m in months], "Total"], *cat_rows],
+        "Annual Summary": [["Year", *[month_label(2000, m)[:3] for m in months], "Total"], *annual],
+    }
 
 
-async def process_job(db: AsyncSession, job: SheetsSyncJob, client: SheetsClient | None = None) -> None:
-    cfg = await get_config(db, job.household_id)
+async def sync_household(db: AsyncSession, w: SheetWriter, cfg: GoogleSheetsConfig, *, force: bool = False) -> int:
+    """Bring the spreadsheet in line with the database (source of truth) in one batched pass, writing only
+    the sheets that changed since the last checkpoint (``force`` rewrites them all)."""
+    expenses = await _household_expenses(db, cfg.household_id)
+    cats = {c.id: c.name for c in await db.scalars(select(Category).where(Category.household_id == cfg.household_id))}
+    sheets: dict[str, list[list]] = {}
+    if cfg.all_in_one_sheet:
+        sheets[ALL_SHEET] = [_with_total(HEADER), *[row_for(e) for e in expenses]]
+    if cfg.monthly_sheets:
+        by_month: dict[tuple[int, int], list[Expense]] = defaultdict(list)
+        for e in expenses:
+            by_month[(e.expense_date.year, e.expense_date.month)].append(e)
+        for (y, m), items in sorted(by_month.items()):
+            sheets[month_label(y, m)] = [_with_total(HEADER), *[row_for(e) for e in items]]
+    sheets.update(_summaries(expenses, cats))
+    cfg.sheet_checkpoints = await w.write_changed(sheets, cfg.sheet_checkpoints or {}, force=force)
+    if w.written:
+        log.info("Google Sheets: wrote %s", ", ".join(f"{t} ({n} rows)" for t, n in list(w.written.items())[:8]))
+    existing = {m.expense_id: m for m in await db.scalars(
+        select(SheetsExpenseMap).where(SheetsExpenseMap.household_id == cfg.household_id))}
+    for e in expenses:
+        title = month_label(e.expense_date.year, e.expense_date.month)
+        if e.id in existing:
+            mapping = existing.pop(e.id)
+            mapping.sheet_title, mapping.synced_at = title, utcnow()
+        else:
+            db.add(SheetsExpenseMap(expense_id=e.id, household_id=e.household_id, sheet_title=title, synced_at=utcnow()))
+    for stale in existing.values():
+        await db.delete(stale)
+    return len(expenses)
+
+
+async def process_household(db: AsyncSession, household_id: int, jobs: list[SheetsSyncJob],
+                            client: SheetsClient | None = None) -> None:
+    """All queued changes of a household are handled by one batched sync."""
+    cfg = await get_config(db, household_id)
     if cfg is None or not cfg.enabled or not cfg.spreadsheet_id:
-        job.status = JobStatus.CANCELLED
-        job.last_error = "Google Sheets sync is disabled"
-        job.finished_at = utcnow()
+        for job in jobs:
+            job.status = JobStatus.CANCELLED
+            job.last_error = "Google Sheets sync is disabled"
+            job.finished_at = utcnow()
         await db.commit()
         return
     w = SheetWriter(client or make_client(cfg.spreadsheet_id))
-    job.attempts += 1
-    job.started_at = utcnow()
+    for job in jobs:
+        job.attempts += 1
+        job.started_at = utcnow()
+    # "Sync now" (asked for by a person) rewrites every sheet, to repair hand edits; automatic and
+    # nightly syncs only write what changed.
+    force = any(j.operation == SyncOp.FULL_RESYNC and j.requested_by_id for j in jobs)
     try:
-        if job.operation == SyncOp.FULL_RESYNC:
-            await full_resync(db, w, cfg)
-        elif job.operation == SyncOp.UPSERT and job.expense_id:
-            await _sync_upsert(db, w, cfg, job.expense_id)
-        elif job.operation == SyncOp.DELETE and job.expense_id:
-            await _sync_delete(db, w, cfg, job.expense_id)
-        await refresh_summaries(db, w, job.household_id)
-        job.status = JobStatus.SUCCEEDED
-        job.finished_at = utcnow()
-        job.last_error = None
+        await sync_household(db, w, cfg, force=force)
+        for job in jobs:
+            job.status = JobStatus.SUCCEEDED
+            job.finished_at = utcnow()
+            job.last_error = None
         cfg.last_success_at = utcnow()
         cfg.last_error = None
+        covered = await db.scalars(select(SheetsSyncJob).where(SheetsSyncJob.household_id == household_id,
+                                                               SheetsSyncJob.status == JobStatus.FAILED))
+        for old in covered:
+            old.status = JobStatus.SUCCEEDED
+            old.finished_at = utcnow()
+            old.last_error = "Rewritten by a later successful sync"
     except SheetsError as exc:
-        _fail(job, cfg, str(exc), exc.retryable)
+        for job in jobs:
+            _fail(job, cfg, str(exc), exc.retryable)
     except Exception as exc:  # never let a sync problem crash the worker
-        log.exception("Unexpected Google Sheets sync error for job %s", job.id)
-        _fail(job, cfg, f"Unexpected error: {exc}", True)
+        log.exception("Unexpected Google Sheets sync error for household %s", household_id)
+        for job in jobs:
+            _fail(job, cfg, f"Unexpected error: {exc}", True)
     await db.commit()
+
+
+async def process_job(db: AsyncSession, job: SheetsSyncJob, client: SheetsClient | None = None) -> None:
+    await process_household(db, job.household_id, [job], client)
 
 
 def _fail(job: SheetsSyncJob, cfg: GoogleSheetsConfig, message: str, retryable: bool) -> None:
@@ -275,6 +277,8 @@ async def configure(db: AsyncSession, ctx: AuthContext, *, enabled: bool, spread
     if cfg is None:
         cfg = GoogleSheetsConfig(household_id=ctx.household_id)
         db.add(cfg)
+    if cfg.spreadsheet_id != (spreadsheet_id or None):
+        cfg.sheet_checkpoints = None  # a different spreadsheet: write everything the first time
     cfg.enabled, cfg.spreadsheet_id, cfg.auto_sync = enabled, spreadsheet_id or None, auto_sync
     cfg.all_in_one_sheet, cfg.monthly_sheets = all_in_one_sheet, monthly_sheets
     cfg.updated_by_id = ctx.user.id

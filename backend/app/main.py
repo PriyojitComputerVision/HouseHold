@@ -53,8 +53,11 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    # The interactive API docs and schema map every endpoint, so they are only served outside production.
+    docs = not settings.is_production
     app = FastAPI(title=settings.app_name, version="1.0.0", lifespan=lifespan,
-                  docs_url="/api/docs", redoc_url="/api/redoc", openapi_url="/api/openapi.json")
+                  docs_url="/api/docs" if docs else None, redoc_url="/api/redoc" if docs else None,
+                  openapi_url="/api/openapi.json" if docs else None)
     install_error_handlers(app)
     # Order: last added runs first.
     app.add_middleware(CSRFMiddleware)

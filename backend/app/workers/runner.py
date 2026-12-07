@@ -50,21 +50,40 @@ async def process_training_jobs() -> int:
     return done
 
 
-async def process_sheets_jobs(limit: int = 25) -> int:
-    from app.integrations.google_sheets.sync_service import process_job
+async def process_sheets_jobs(limit: int = 500) -> int:
+    """Batch queued Google Sheets changes: every household with due changes gets ONE batched sync.
 
-    done = 0
+    Edits made in a burst are collected for ``sheets_batch_window_seconds`` after the last one, so twenty
+    quick changes cost one sync (about 3 write requests) instead of twenty. Full syncs ("Sync now" and the
+    nightly refresh) run straight away. A household whose jobs are backing off after an error waits.
+    """
+    from collections import defaultdict
+
+    from app.integrations.google_sheets.sync_service import process_household
+    from app.models.enums import SyncOp
+
+    window = timedelta(seconds=get_settings().sheets_batch_window_seconds)
+    now = utcnow()
     async with SessionLocal() as db:
-        ids = list(await db.scalars(select(SheetsSyncJob.id).where(
-            SheetsSyncJob.status == JobStatus.QUEUED, SheetsSyncJob.next_attempt_at <= utcnow())
-            .order_by(SheetsSyncJob.id).limit(limit)))
-    for job_id in ids:
+        queued = list(await db.scalars(select(SheetsSyncJob).where(SheetsSyncJob.status == JobStatus.QUEUED)
+                                       .order_by(SheetsSyncJob.id).limit(limit)))
+    by_household: dict[int, list[SheetsSyncJob]] = defaultdict(list)
+    for job in queued:
+        by_household[job.household_id].append(job)
+    done = 0
+    for household_id, jobs in by_household.items():
+        if any(j.next_attempt_at > now for j in jobs):
+            continue  # backing off after an error (e.g. Google's rate limit)
+        full = any(j.operation == SyncOp.FULL_RESYNC for j in jobs)
+        if not full and max(j.created_at for j in jobs) > now - window:
+            continue  # still collecting a burst of edits
         async with SessionLocal() as db:
-            if not await _claim(db, SheetsSyncJob, job_id):
+            claimed = [j.id for j in jobs if await _claim(db, SheetsSyncJob, j.id)]
+            if not claimed:
                 continue
-            job = await db.get(SheetsSyncJob, job_id)
-            await process_job(db, job)
-            done += 1
+            rows = list(await db.scalars(select(SheetsSyncJob).where(SheetsSyncJob.id.in_(claimed))))
+            await process_household(db, household_id, rows)
+            done += len(rows)
     return done
 
 
@@ -107,6 +126,17 @@ async def nightly_sheets_sync() -> int:
     if queued:
         log.info("Nightly Google Sheets sync queued for %s household(s)", queued)
     return queued
+
+
+async def retry_failed_sheets() -> int:
+    """Every hour, put failed Google Sheets jobs back in the queue so their data is rewritten
+    (one batched sync per household; a success marks the rest of the failed ones done too)."""
+    async with SessionLocal() as db:
+        res = await db.execute(update(SheetsSyncJob).where(SheetsSyncJob.status == JobStatus.FAILED)
+                               .values(status=JobStatus.QUEUED, attempts=0, next_attempt_at=utcnow(),
+                                       finished_at=None))
+        await db.commit()
+        return res.rowcount or 0
 
 
 async def schedule_training() -> int:
@@ -165,7 +195,8 @@ class Worker:
         if self._last_hourly is None or now - self._last_hourly >= timedelta(hours=1):
             self._last_hourly = now
             for name, fn in (("recurring", generate_recurring), ("schedule", schedule_training),
-                             ("birthdays", birthday_reminders), ("sheets-nightly", nightly_sheets_sync)):
+                             ("birthdays", birthday_reminders), ("sheets-nightly", nightly_sheets_sync),
+                             ("sheets-retry", retry_failed_sheets)):
                 try:
                     await fn()
                 except Exception:

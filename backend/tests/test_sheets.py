@@ -100,3 +100,69 @@ def test_nightly_full_sync_once_per_ist_day(client):
     client.call(process_sheets_jobs)
     status = admin.get("/api/v1/google-sheets/status").json()
     assert status["enabled"]
+
+
+def test_batched_sync_writes_only_changed_sheets(client):
+    fake = FakeSheetsClient()
+    admin = _setup(client, fake)
+    cat = _cat(admin)
+    t = today()
+    old = date(t.year - 1, 3, 10)
+    a = admin.post("/api/v1/expenses", json={"description": "Old bill", "amount": "100", "category_id": cat,
+                                             "expense_date": old.isoformat()}).json()
+    b = admin.post("/api/v1/expenses", json={"description": "New bill", "amount": "200", "category_id": cat,
+                                             "expense_date": t.isoformat()}).json()
+    client.call(process_sheets_jobs)
+    # Several queued changes were handled by ONE batched sync: one clear and one write for the whole workbook.
+    assert fake.calls.count("values_batch_update") == 1 and fake.calls.count("values_batch_clear") == 1
+    old_tab, new_tab = month_label(old.year, old.month), month_label(t.year, t.month)
+    assert fake.sheets[old_tab][1][0] == a["code"] and fake.sheets[new_tab][1][0] == b["code"]
+
+    # Change only this month's expense: the old month's tab is not rewritten (checkpoint unchanged).
+    fake.calls.clear()
+    admin.patch(f"/api/v1/expenses/{b['id']}", json={"amount": "250"})
+    client.call(process_sheets_jobs)
+    updates = [c for c in fake.calls if c.startswith("update")]
+    written = " ".join(updates)
+    assert new_tab in written and "All Expenses" in written and old_tab not in written
+    assert fake.sheets[new_tab][1][7] == 250.0
+    # Row level: only the changed row of All Expenses (row 3, after the header and the older bill).
+    assert [c for c in updates if "All Expenses" in c] == ["update 'All Expenses'!A3"]
+    assert not [c for c in fake.calls if c.startswith("clear")]
+
+    # Nothing changed: no writes at all.
+    fake.calls.clear()
+    assert client.call(nightly_full) == 1
+    client.call(process_sheets_jobs)
+    assert not [c for c in fake.calls if c.startswith(("update", "values_batch"))]
+
+
+async def nightly_full():
+    from app.workers.runner import nightly_sheets_sync
+
+    return await nightly_sheets_sync()
+
+
+def test_failed_changes_are_rewritten_later(client):
+    from app.workers.runner import retry_failed_sheets
+
+    class Flaky(FakeSheetsClient):
+        down = True
+
+        async def sheet_ids(self):
+            if self.down:
+                raise SheetsError("Google Sheets API error 429: Quota exceeded", retryable=False)
+            return await super().sheet_ids()
+
+    fake = Flaky()
+    admin = _setup(client, fake)
+    e = admin.post("/api/v1/expenses", json={"description": "Rewritten later", "amount": "75",
+                                             "category_id": _cat(admin), "expense_date": today().isoformat()}).json()
+    client.call(process_sheets_jobs)
+    assert admin.get("/api/v1/google-sheets/status").json()["queue"].get("FAILED")
+    fake.down = False
+    assert client.call(retry_failed_sheets) >= 1  # hourly: failed jobs go back in the queue
+    client.call(process_sheets_jobs)
+    assert fake.sheets["All Expenses"][1][0] == e["code"]
+    queue = admin.get("/api/v1/google-sheets/status").json()["queue"]
+    assert not queue.get("FAILED") and queue.get("SUCCEEDED")

@@ -36,7 +36,7 @@ def build_csp() -> str:
         parts = urlsplit(s.neon_auth_url)
         connect.append(f"{parts.scheme}://{parts.netloc}")
     return ("default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; "
-            "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; "
+            "style-src 'self' https://accounts.google.com/gsi/style; "
             "img-src 'self' data: blob: https://*.googleusercontent.com; "
             f"frame-src https://accounts.google.com/gsi/; connect-src {' '.join(connect)}; "
             "font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")

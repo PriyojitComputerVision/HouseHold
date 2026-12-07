@@ -10,6 +10,7 @@ export function h(tag, attrs, ...children) {
       else if (k === "class") el.className = v;
       else if (k === "dataset") Object.assign(el.dataset, v);
       else if (k === "style" && typeof v === "object") Object.assign(el.style, v);
+      else if (k === "style") el.style.cssText = String(v); // CSSOM, allowed by the strict CSP (no inline style attribute)
       else if (k === "value") el.value = v;
       else if (k === "checked" || k === "disabled" || k === "selected" || k === "hidden") el[k] = !!v;
       else el.setAttribute(k, v === true ? "" : String(v));

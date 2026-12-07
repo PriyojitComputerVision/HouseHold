@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
+import time
 from typing import Protocol
 from urllib.parse import quote
 
 import httpx
+from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt, stop_after_delay
 
 from app.core.config import get_settings
 
@@ -21,12 +24,55 @@ BASE = "https://sheets.googleapis.com/v4/spreadsheets"
 
 
 class SheetsError(Exception):
-    def __init__(self, message: str, *, retryable: bool = True):
+    def __init__(self, message: str, *, retryable: bool = True, status: int | None = None,
+                 retry_after: float | None = None):
         super().__init__(message)
         self.retryable = retryable
+        self.status = status
+        self.retry_after = retry_after
+
+
+# ------------------------------------------------------------------ quota protection
+# Google allows 60 write (and 60 read) requests per minute per user. Every request waits for its turn
+# so the app stays under that (default: one request every 1.2 s, i.e. at most 50 a minute), and
+# rate-limit or temporary errors are retried with exponential backoff and jitter (tenacity),
+# honouring Google's Retry-After when it is sent.
+class _Pacer:
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._next = 0.0
+
+    async def wait(self) -> None:
+        gap = get_settings().sheets_min_request_interval_seconds
+        if gap <= 0:
+            return
+        async with self._lock:
+            now = time.monotonic()
+            if self._next > now:
+                await asyncio.sleep(self._next - now)
+            self._next = max(now, self._next) + gap
+
+
+_pacer = _Pacer()
+_jitter = secrets.SystemRandom()
+
+
+def _should_retry(exc: BaseException) -> bool:
+    return isinstance(exc, SheetsError) and exc.retryable
+
+
+def _backoff(state) -> float:
+    """Exponential backoff with jitter (2, 4, 8 ... up to 60 s), at least Google's Retry-After."""
+    exc = state.outcome.exception() if state.outcome else None
+    base = min(60.0, 2.0 * 2 ** (state.attempt_number - 1)) + _jitter.uniform(0, 1)
+    hint = getattr(exc, "retry_after", None) or 0.0
+    return max(base, hint)
 
 
 class SheetsClient(Protocol):
+    async def values_batch_update(self, data: list[tuple[str, list[list]]]) -> None: ...
+    async def values_batch_clear(self, ranges: list[str]) -> None: ...
+    async def add_sheets(self, titles: list[str]) -> None: ...
     async def sheet_ids(self) -> dict[str, int]: ...
     async def add_sheet(self, title: str) -> int: ...
     async def get_values(self, range_: str) -> list[list[str]]: ...
@@ -64,6 +110,18 @@ class GoogleSheetsClient:
             return self._creds.token
 
     async def _request(self, method: str, url: str, **kwargs) -> dict:
+        s = get_settings()
+        async for attempt in AsyncRetrying(retry=retry_if_exception(_should_retry), wait=_backoff, reraise=True,
+                                           stop=stop_after_attempt(s.sheets_retry_attempts) | stop_after_delay(150),
+                                           before_sleep=lambda st: log.warning(
+                                               "Google Sheets busy (%s); retry %s", st.outcome.exception(),
+                                               st.attempt_number)):
+            with attempt:
+                await _pacer.wait()
+                return await self._send(method, url, **kwargs)
+        return {}  # pragma: no cover - AsyncRetrying always returns or raises
+
+    async def _send(self, method: str, url: str, **kwargs) -> dict:
         headers = {"Authorization": f"Bearer {await self._token()}"}
         try:
             async with httpx.AsyncClient(timeout=30) as client:
@@ -78,7 +136,12 @@ class GoogleSheetsClient:
             retryable = resp.status_code in (408, 429) or resp.status_code >= 500
             if resp.status_code in (403, 404):
                 msg += " (check the spreadsheet ID and that it is shared with the service account email as Editor)"
-            raise SheetsError(f"Google Sheets API error {resp.status_code}: {msg[:300]}", retryable=retryable)
+            try:
+                retry_after = float(resp.headers.get("Retry-After", "")) if resp.headers.get("Retry-After") else None
+            except ValueError:
+                retry_after = None
+            raise SheetsError(f"Google Sheets API error {resp.status_code}: {msg[:300]}", retryable=retryable,
+                              status=resp.status_code, retry_after=retry_after)
         return resp.json() if resp.content else {}
 
     def _url(self, suffix: str = "") -> str:
@@ -117,6 +180,19 @@ class GoogleSheetsClient:
     async def batch_update(self, requests: list[dict]) -> None:
         if requests:
             await self._request("POST", self._url(":batchUpdate"), json={"requests": requests})
+
+    # Batched calls: one request each, however many sheets or rows they cover.
+    async def add_sheets(self, titles: list[str]) -> None:
+        await self.batch_update([{"addSheet": {"properties": {"title": t}}} for t in titles])
+
+    async def values_batch_clear(self, ranges: list[str]) -> None:
+        if ranges:
+            await self._request("POST", self._url("/values:batchClear"), json={"ranges": ranges})
+
+    async def values_batch_update(self, data: list[tuple[str, list[list]]]) -> None:
+        if data:
+            await self._request("POST", self._url("/values:batchUpdate"), json={
+                "valueInputOption": "USER_ENTERED", "data": [{"range": r, "values": v} for r, v in data]})
 
 
 class FakeSheetsClient:
@@ -181,8 +257,19 @@ class FakeSheetsClient:
         self.calls.append(f"append {range_}")
 
     async def clear(self, range_: str) -> None:
-        sheet, _ = self._parse(range_)
-        self.sheets[sheet] = []
+        sheet, start = self._parse(range_)
+        cells = range_.partition("!")[2]
+        if not any(c.isdigit() for c in cells):
+            self.sheets[sheet] = []
+            return
+        end_part = cells.split(":")[-1]
+        end = int("".join(c for c in end_part if c.isdigit()) or start)
+        data = self.sheets.setdefault(sheet, [])
+        for i in range(start - 1, min(end, len(data))):
+            data[i] = []
+        while data and not data[-1]:
+            data.pop()
+        self.calls.append(f"clear {range_}")
 
     async def batch_update(self, requests: list[dict]) -> None:
         for req in requests:
@@ -198,6 +285,22 @@ class FakeSheetsClient:
                 body.sort(key=lambda r: (str(r[1]), str(r[0])))
                 self.sheets[title] = data[:1] + body
         self.calls.append("batch_update")
+
+
+    async def add_sheets(self, titles: list[str]) -> None:
+        for t in titles:
+            await self.add_sheet(t)
+        self.calls.append("add_sheets")
+
+    async def values_batch_clear(self, ranges: list[str]) -> None:
+        for r in ranges:
+            await self.clear(r)
+        self.calls.append("values_batch_clear")
+
+    async def values_batch_update(self, data: list[tuple[str, list[list]]]) -> None:
+        for r, rows in data:
+            await self.update_values(r, rows)
+        self.calls.append("values_batch_update")
 
 
 _factory_override = None
