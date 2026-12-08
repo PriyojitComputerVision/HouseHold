@@ -58,7 +58,16 @@ def entry(u: User, on: date) -> dict:
         "date_of_birth": u.date_of_birth.isoformat(), "birthday": f"{u.date_of_birth:%d %B}",
         "next_birthday": nb.isoformat(), "days_until": (nb - on).days, "turning": age_on(u.date_of_birth, nb),
         "google_calendar_url": google_calendar_url(u.full_name, u.date_of_birth),
+        # On the day: open the birthday person's WhatsApp chat with a wish typed in.
+        "wish_whatsapp_url": _wish_url(u) if nb == on else None,
     }
+
+
+def _wish_url(u: User) -> str | None:
+    from app.services.family_service import whatsapp_message_url
+
+    first_name = u.full_name.split()[0]
+    return whatsapp_message_url(u.whatsapp, f"Happy birthday, {first_name}! 🎂🎉 Wishing you a wonderful year ahead.")
 
 
 async def upcoming(db: AsyncSession, household_id: int, within_days: int = 366) -> dict:

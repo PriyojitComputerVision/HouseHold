@@ -58,6 +58,16 @@ def call_links(phone: str | None, whatsapp: str | None = None) -> dict:
             "whatsapp_url": f"https://wa.me/{whatsapp.lstrip('+')}" if whatsapp else None}
 
 
+def whatsapp_message_url(number: str | None, text: str) -> str | None:
+    """Opens this person's WhatsApp chat with ``text`` already typed (they still tap Send:
+    WhatsApp never lets a website send by itself)."""
+    if not number:
+        return None
+    from urllib.parse import quote
+
+    return f"https://wa.me/{number.lstrip('+')}?text={quote(text, safe='')}"
+
+
 def _new_room() -> str:
     return "Family" + secrets.token_hex(10)  # hard-to-guess private room name
 
@@ -141,8 +151,11 @@ async def start_conference(db: AsyncSession, ctx: AuthContext, member_ids: list[
                       details={"members": len(chosen), "kind": kind, "method": method})
     await db.commit()
     names = [u.full_name for u in chosen]
-    return {"url": url, "kind": kind, "method": method, "invited": names,
-            "share_text": f"Join our family {kind} call now: {url}"}
+    share_text = f"Join our family {kind} call now: {url}"
+    return {"url": url, "kind": kind, "method": method, "invited": names, "share_text": share_text,
+            # One tap per person: each opens that person's WhatsApp chat with the invite typed in.
+            "invites": [{"id": u.id, "name": u.full_name,
+                         "whatsapp_url": whatsapp_message_url(u.whatsapp, share_text)} for u in chosen]}
 
 
 def _check_url(url: str | None, prefix: str, what: str) -> str | None:
