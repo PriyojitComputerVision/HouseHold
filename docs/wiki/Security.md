@@ -70,6 +70,11 @@ own edge proxy.)
 | `/sitemap.xml` | Lists those public pages |
 | `/.well-known/security.txt` | How to report vulnerabilities (RFC 9116); its expiry date renews itself |
 
+**No source maps.** Source maps (`*.map`) would hand out the original, unminified source, so the app never
+serves them: any `.map` address answers "not found", even if such a file is on disk. Bundled libraries
+(such as Chart.js in `frontend/vendor/`) have their `sourceMappingURL` comment removed when they are added
+or updated, and a test fails if any front-end script still points at a map.
+
 ## Checks on every change
 
 Ruff (with security rules), Bandit, pip-audit, the full test suite and a Docker start-up test run in CI
