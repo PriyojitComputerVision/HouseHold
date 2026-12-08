@@ -29,6 +29,15 @@ from app.workers.runner import Worker
 log = logging.getLogger("app")
 
 
+class FrontendFiles(StaticFiles):
+    """Static front end that never serves source maps (CWE-540: they expose the unminified source)."""
+
+    def lookup_path(self, path: str):
+        if path.lower().endswith(".map"):
+            return "", None
+        return super().lookup_path(path)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
@@ -93,7 +102,7 @@ def create_app() -> FastAPI:
         async def root():
             return RedirectResponse("/index.html")
 
-        app.mount("/", StaticFiles(directory=frontend, html=True), name="frontend")
+        app.mount("/", FrontendFiles(directory=frontend, html=True), name="frontend")
     else:
         log.warning("Frontend directory not found: %s", frontend)
     return app
