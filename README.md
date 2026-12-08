@@ -254,9 +254,17 @@ push to `main`. It runs these checks:
 - Front-end syntax checks and unit tests.
 - A Docker build and start-up test.
 
-Nothing is deployed automatically. If a future job needs credentials, store them under
+CI itself deploys nothing; Render deploys `main` once these checks pass. If a future job needs credentials, store them under
 **Settings → Secrets and variables → Actions**. [scripts/set-github-secrets.ps1](scripts/set-github-secrets.ps1)
 copies the values from your local `.env` into GitHub secrets with the GitHub CLI, without printing them.
+
+## Contributing
+
+`main` is protected: direct pushes are refused, and every change goes through a pull request that can
+be merged only when CI passes. The rules are in [.github/rulesets/protect-main.json](.github/rulesets/protect-main.json)
+(import it under **Settings → Rules → Rulesets**). The step-by-step workflow, security notes and
+deployment guide are in the [wiki](https://github.com/PriyojitComputerVision/HouseHold/wiki), whose
+pages are kept in [docs/wiki/](docs/wiki/).
 
 ## Project layout
 
