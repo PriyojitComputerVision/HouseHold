@@ -1,8 +1,8 @@
-// My profile: name/phone, all emails on the account (choose the main one), change password
+// My profile: name/phone/WhatsApp number, all emails on the account (choose the main one), change password
 // (forced after an admin-created/temporary password), devices signed in, display preferences.
 import { api, broadcast } from "../api.js";
 import { initShell, run, signOut } from "../shell.js";
-import { $, busy, clear, confirmDialog, errorText, fmtDateTime, h, pill, toast } from "../ui.js";
+import { $, busy, clear, confirmDialog, errorText, fmtDateTime, h, pill, toast, whatsappChoice } from "../ui.js";
 import { passwordHint, passwordInput } from "./public.js";
 
 let me;
@@ -11,6 +11,7 @@ function profileCard() {
   const name = h("input", { type: "text", value: me.full_name, maxlength: "120", id: "pname" });
   const phone = h("input", { type: "tel", value: me.phone || "", maxlength: "25", id: "pphone", autocomplete: "tel", inputmode: "tel",
     placeholder: "98765 43210" });
+  const wa = whatsappChoice(me);
   const dob = h("input", { type: "date", value: me.date_of_birth || "", id: "pdob", autocomplete: "bday",
     max: new Date().toISOString().slice(0, 10), min: "1900-01-01" });
   return h("div", { class: "card" }, h("h2", null, "About me"),
@@ -20,13 +21,14 @@ function profileCard() {
     h("div", { class: "grid cols-2" },
       h("div", { class: "field" }, h("label", { for: "pname" }, "Full name"), name),
       h("div", { class: "field" }, h("label", { for: "pphone" }, "Mobile number"), phone,
-        h("div", { class: "hint" }, "Lets the family call or WhatsApp you in one tap from Home. A 10-digit Indian number gets +91 added.")),
+        h("div", { class: "hint" }, "Lets the family call or WhatsApp you in one tap from Home. A 10-digit Indian number gets +91 added."),
+        wa.el),
       h("div", { class: "field" }, h("label", { for: "pdob" }, "Date of birth"), dob,
         h("div", { class: "hint" }, me.date_of_birth ? "Used for birthday reminders and age-based investment plans."
           : "Please add it: the family gets a reminder 7 days before your birthday."))),
     h("button", { class: "btn primary", type: "button", onclick: (e) => busy(e.currentTarget, async () => {
       try {
-        me = await api.patch("/auth/me", { full_name: name.value.trim(), phone: phone.value.trim(),
+        me = await api.patch("/auth/me", { full_name: name.value.trim(), phone: phone.value.trim(), ...wa.payload(),
           ...(dob.value ? { date_of_birth: dob.value } : {}) });
         toast("Saved.", "success");
       }

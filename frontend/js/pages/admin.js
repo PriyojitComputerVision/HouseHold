@@ -5,6 +5,7 @@ import { api } from "../api.js";
 import { initShell, run } from "../shell.js";
 import {
   $, busy, clear, confirmDialog, dialog, errorText, field, fmtDateTime, h, pill, secretDialog, select, toast,
+  whatsappChoice,
 } from "../ui.js";
 
 let me;
@@ -113,6 +114,7 @@ async function manageUser(pk) {
   const dob = dobInput(u.date_of_birth);
   const rel = relInput(u.relationship);
   const mobile = h("input", { type: "tel", inputmode: "tel", maxlength: "25", value: u.phone || "", placeholder: "98765 43210", "aria-label": "Mobile number" });
+  const wa = whatsappChoice(u);
   const newEmail = h("input", { type: "email", placeholder: "new.address@example.com", "aria-label": "New email" });
   const makePrimary = h("input", { type: "checkbox", checked: true });
   const merge = h("input", { type: "checkbox" });
@@ -129,9 +131,11 @@ async function manageUser(pk) {
       if (!dob.value) return toast("Pick the date of birth first.", "error");
       await api.patch(`/users/${pk}`, { date_of_birth: dob.value }); toast("Birthday saved.", "success"); refresh();
     })),
-    h("h3", null, "Mobile number"),
-    h("div", { class: "row" }, mobile, act("Save number", async () => {
-      await api.patch(`/users/${pk}`, { phone: mobile.value.trim() }); toast("Number saved.", "success"); refresh();
+    h("h3", null, "Mobile and WhatsApp number"),
+    h("div", { class: "row" }, mobile),
+    wa.el,
+    h("div", { class: "row" }, act("Save numbers", async () => {
+      await api.patch(`/users/${pk}`, { phone: mobile.value.trim(), ...wa.payload() }); toast("Numbers saved.", "success"); refresh();
     })),
     h("h3", null, "Relationship in the family"),
     h("div", { class: "row" }, rel, act("Save relationship", async () => {

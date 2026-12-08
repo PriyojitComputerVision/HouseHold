@@ -53,7 +53,8 @@ while the app wakes up.
     chosen people get an in-app notification with the join link, which can also be shared on WhatsApp.
   - A private family video room is created automatically; admins can save the WhatsApp group invite
     link and a fixed Meet link, and make a new video-room link.
-  - Mobile numbers are set in My profile (or by admins), get +91 added for 10-digit Indian numbers,
+  - Mobile numbers, and a WhatsApp number (same as the mobile number or a
+    different one), are set in My profile (or by admins), get +91 added for 10-digit Indian numbers,
     are encrypted at rest (AES-256-GCM, bound to their owner) and are visible only within the household.
 - **Notices:** admins post important messages for everyone (info / important / urgent, pinned,
   with start and end dates). Unread notices appear at the top of Home.

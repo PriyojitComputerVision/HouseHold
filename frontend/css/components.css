@@ -49,6 +49,7 @@
 
 /* forms */
 label { display: block; font-weight: 600; margin-bottom: .3rem; }
+legend { font-weight: 600; margin-bottom: .3rem; padding: 0; }
 .field { margin-bottom: .9rem; }
 .field .hint { font-size: .85rem; color: var(--muted); margin-top: .2rem; }
 .field .err { font-size: .85rem; color: var(--danger); margin-top: .2rem; }

@@ -166,3 +166,67 @@ def test_conference_call_everyone_by_default_and_choices(client):
     r3 = admin.post("/api/v1/family/conference", json={"method": "whatsapp"}).json()
     assert r3["url"] == "https://chat.whatsapp.com/Grp1" and "WhatsApp" in calls(a)[0]["title"]
     assert admin.post("/api/v1/family/conference", json={"member_ids": [999999]}).status_code == 422
+
+
+async def _raw_whatsapp(user_pk):
+    from sqlalchemy import text
+
+    from app.database.session import SessionLocal
+
+    async with SessionLocal() as db:
+        return await db.scalar(text("SELECT whatsapp FROM users WHERE id = :i"), {"i": user_pk})
+
+
+def test_whatsapp_same_as_phone_or_a_different_number(client):
+    admin = client.super_admin()
+    member = client.make_user(admin, "wauser")
+    mid = next(u["id"] for u in admin.get("/api/v1/users").json() if u["user_id"] == "wauser")
+
+    def links():
+        return next(x for x in member.get("/api/v1/family").json()["members"] if x["id"] == mid)
+
+    # Default: WhatsApp uses the mobile number.
+    me = member.patch("/api/v1/auth/me", json={"phone": "98765 43210"}).json()
+    assert me["whatsapp_same_as_phone"] is True and me["whatsapp"] is None
+    m = links()
+    assert m["tel_url"] == "tel:+919876543210" and m["whatsapp_url"] == "https://wa.me/919876543210"
+
+    # A different WhatsApp number: calls still use the mobile number.
+    me = member.patch("/api/v1/auth/me", json={"whatsapp_same_as_phone": False, "whatsapp": "91234 56789"}).json()
+    assert me["whatsapp_same_as_phone"] is False and me["whatsapp"] == "+919123456789"
+    m = links()
+    assert m["tel_url"] == "tel:+919876543210" and m["whatsapp_url"] == "https://wa.me/919123456789"
+    assert m["whatsapp"] == "+919123456789" and m["phone"] == "+919876543210"
+    # Saving the profile again without touching WhatsApp keeps the different number.
+    assert member.patch("/api/v1/auth/me", json={"full_name": "Wa User"}).json()["whatsapp"] == "+919123456789"
+
+    # Encrypted at rest and bound to its owner.
+    stored = client.call(_raw_whatsapp, mid)
+    assert stored.startswith("v1:") and "91234" not in stored
+
+    # Validation: a bad number, or "different" with no number, is refused and changes nothing.
+    r = member.patch("/api/v1/auth/me", json={"whatsapp_same_as_phone": False, "whatsapp": "12ab"})
+    assert r.status_code == 422 and r.json()["error"]["details"] == [{"field": "whatsapp"}]
+    r = member.patch("/api/v1/auth/me", json={"whatsapp_same_as_phone": False, "whatsapp": ""})
+    assert r.status_code == 422 and "WhatsApp" in r.json()["error"]["message"]
+    assert links()["whatsapp"] == "+919123456789"
+
+    # Entering the mobile number itself as the "different" number is stored as "same as mobile".
+    me = member.patch("/api/v1/auth/me", json={"whatsapp_same_as_phone": False, "whatsapp": "+91 98765 43210"}).json()
+    assert me["whatsapp_same_as_phone"] is True and client.call(_raw_whatsapp, mid) is None
+
+    # Admins can set it for a member; switching back to "same" clears the separate number.
+    u = admin.patch(f"/api/v1/users/{mid}", json={"whatsapp_same_as_phone": False, "whatsapp": "+44 7700 900123"}).json()
+    assert u["whatsapp"] == "+447700900123" and links()["whatsapp_url"] == "https://wa.me/447700900123"
+    u = admin.patch(f"/api/v1/users/{mid}", json={"whatsapp_same_as_phone": True}).json()
+    assert u["whatsapp_same_as_phone"] is True and links()["whatsapp_url"] == "https://wa.me/919876543210"
+
+    # WhatsApp only (no mobile number): no Call button, WhatsApp still works, not listed as missing.
+    member.patch("/api/v1/auth/me", json={"phone": "", "whatsapp_same_as_phone": False, "whatsapp": "91234 56789"})
+    m = links()
+    assert m["tel_url"] is None and m["whatsapp_url"] == "https://wa.me/919123456789"
+    assert "Wa User" not in admin.get("/api/v1/family").json()["missing_phone"]
+
+    # Another member cannot change someone else's numbers.
+    other = client.make_user(admin, "wanosy")
+    assert other.patch(f"/api/v1/users/{mid}", json={"whatsapp_same_as_phone": True}).status_code in (403, 404)
