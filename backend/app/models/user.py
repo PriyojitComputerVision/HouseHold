@@ -14,6 +14,11 @@ def phone_context(user_id: int) -> str:
     return f"user:{user_id}:phone"
 
 
+def whatsapp_context(user_id: int) -> str:
+    """Encryption context for a separate WhatsApp number (bound to its owner, like the phone number)."""
+    return f"user:{user_id}:whatsapp"
+
+
 class Household(Base, TimestampMixin):
     __tablename__ = "households"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -33,6 +38,8 @@ class User(Base, TimestampMixin):
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     # Phone number, encrypted at rest (AES-256-GCM) like e-mails; use the ``phone`` property.
     phone_encrypted: Mapped[str | None] = mapped_column("phone", Text, nullable=True)
+    # WhatsApp number only when it differs from the phone number (NULL = same as phone), encrypted the same way.
+    whatsapp_encrypted: Mapped[str | None] = mapped_column("whatsapp", Text, nullable=True)
     date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)  # required for new accounts
     relationship_label: Mapped[str | None] = mapped_column(String(40), nullable=True)  # e.g. "Father", set by admins
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -68,6 +75,30 @@ class User(Base, TimestampMixin):
         if value and self.id is None:
             raise ValueError("Save the user before setting a phone number (it is bound to the user id).")
         self.phone_encrypted = encrypt(value, aad=phone_context(self.id)) if value else None
+
+    @property
+    def whatsapp_number(self) -> str | None:
+        """The separate WhatsApp number, or None when WhatsApp uses the phone number."""
+        from app.core.crypto import decrypt
+
+        return decrypt(self.whatsapp_encrypted, aad=whatsapp_context(self.id)) if self.whatsapp_encrypted else None
+
+    @whatsapp_number.setter
+    def whatsapp_number(self, value: str | None) -> None:
+        from app.core.crypto import encrypt
+
+        if value and self.id is None:
+            raise ValueError("Save the user before setting a WhatsApp number (it is bound to the user id).")
+        self.whatsapp_encrypted = encrypt(value, aad=whatsapp_context(self.id)) if value else None
+
+    @property
+    def whatsapp_same_as_phone(self) -> bool:
+        return self.whatsapp_encrypted is None
+
+    @property
+    def whatsapp(self) -> str | None:
+        """The number to use for WhatsApp: the separate one if set, otherwise the phone number."""
+        return self.whatsapp_number or self.phone
 
     @property
     def email(self) -> str | None:

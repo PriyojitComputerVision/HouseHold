@@ -86,6 +86,9 @@ class DeleteUserIn(BaseModel):
 class ProfileIn(BaseModel):
     full_name: str | None = Field(default=None, min_length=2, max_length=120)
     phone: str | None = Field(default=None, max_length=25)
+    # WhatsApp: same as the phone number (true), or a different number given in ``whatsapp`` (false).
+    whatsapp_same_as_phone: bool | None = None
+    whatsapp: str | None = Field(default=None, max_length=25)
     date_of_birth: date | None = None
     relationship: str | None = Field(default=None, max_length=40, description="Empty string clears it")
 
@@ -155,6 +158,8 @@ async def get_user(user_pk: int, db: DB, ctx: AuthContext = UsersManage):
 async def update_user(user_pk: int, body: ProfileIn, request: Request, db: DB, ctx: AuthContext = UsersManage):
     target = await user_service.get_managed_user(db, ctx, user_pk)
     return user_out(await user_service.update_profile(db, ctx, target, full_name=body.full_name, phone=body.phone,
+                                                      whatsapp=body.whatsapp,
+                                                      whatsapp_same_as_phone=body.whatsapp_same_as_phone,
                                                       date_of_birth=body.date_of_birth,
                                                       relationship=body.relationship, ip=client_ip(request)),
                     detailed=True)

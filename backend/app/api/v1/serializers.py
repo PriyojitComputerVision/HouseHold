@@ -43,7 +43,8 @@ def user_out(u: User, *, detailed: bool = False) -> dict:
         out.update({
             "emails": [{"id": e.id, "email": e.email, "is_primary": e.is_primary, "verified": e.verified,
                         "added_at": jsonable(e.added_at)} for e in u.emails],
-            "phone": u.phone, "auth_provider": u.auth_provider, "google_linked": bool(u.google_sub),
+            "phone": u.phone, "whatsapp": u.whatsapp_number, "whatsapp_same_as_phone": u.whatsapp_same_as_phone,
+            "auth_provider": u.auth_provider, "google_linked": bool(u.google_sub),
             "has_password": bool(u.password_hash), "must_change_password": u.must_change_password,
             "last_login_at": jsonable(u.last_login_at), "created_at": jsonable(u.created_at),
             "approved_at": jsonable(u.approved_at), "password_changed_at": jsonable(u.password_changed_at),

@@ -153,14 +153,23 @@ def clean_relationship(value: str | None) -> str | None:
 
 
 async def update_profile(db: AsyncSession, ctx: AuthContext, target: User, *, full_name: str | None = None,
-                         phone: str | None = None, date_of_birth: date | None = None,
+                         phone: str | None = None, whatsapp: str | None = None,
+                         whatsapp_same_as_phone: bool | None = None, date_of_birth: date | None = None,
                          relationship: str | None = None, ip: str = "") -> User:
+    from app.services.family_service import normalize_phone
+
     if full_name is not None:
         target.full_name = validate_full_name(full_name)
     if phone is not None:
-        from app.services.family_service import normalize_phone
-
         target.phone = normalize_phone(phone)  # "" clears it; 10-digit Indian numbers get +91
+    if whatsapp_same_as_phone:
+        target.whatsapp_number = None  # WhatsApp uses the phone number
+    elif whatsapp is not None or whatsapp_same_as_phone is False:
+        number = normalize_phone(whatsapp, field="whatsapp") if whatsapp is not None else target.whatsapp_number
+        if number is None and whatsapp_same_as_phone is False:
+            raise ValidationFailed("Please enter the WhatsApp number, or choose 'Same as mobile number'.",
+                                   details=[{"field": "whatsapp"}])
+        target.whatsapp_number = None if number == target.phone else number  # identical = same as phone
     if date_of_birth is not None:
         target.date_of_birth = validate_date_of_birth(date_of_birth)
     if relationship is not None:  # set by admins only (the /auth/me route never passes it); "" clears it

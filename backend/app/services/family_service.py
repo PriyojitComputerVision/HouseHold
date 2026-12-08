@@ -30,7 +30,7 @@ NEW_MEET_URL = "https://meet.google.com/new"
 _PHONE = re.compile(r"^\+\d{8,15}$")
 
 
-def normalize_phone(raw: str | None) -> str | None:
+def normalize_phone(raw: str | None, field: str = "phone") -> str | None:
     """Tidy a phone number into +<country><number>. A 10-digit Indian mobile number gets +91 automatically."""
     if raw is None:
         return None
@@ -45,15 +45,17 @@ def normalize_phone(raw: str | None) -> str | None:
     elif re.fullmatch(r"91[6-9]\d{9}", digits):
         digits = "+" + digits
     if not _PHONE.fullmatch(digits):
-        raise ValidationFailed("Please enter a valid mobile number, e.g. 98765 43210 or +91 98765 43210.",
-                               details=[{"field": "phone"}])
+        what = "WhatsApp number" if field == "whatsapp" else "mobile number"
+        raise ValidationFailed(f"Please enter a valid {what}, e.g. 98765 43210 or +91 98765 43210.",
+                               details=[{"field": field}])
     return digits
 
 
-def call_links(phone: str | None) -> dict:
-    if not phone:
-        return {"tel_url": None, "whatsapp_url": None}
-    return {"tel_url": f"tel:{phone}", "whatsapp_url": f"https://wa.me/{phone.lstrip('+')}"}
+def call_links(phone: str | None, whatsapp: str | None = None) -> dict:
+    """Call links: phone calls use the phone number; WhatsApp uses its own number when set, else the phone."""
+    whatsapp = whatsapp or phone
+    return {"tel_url": f"tel:{phone}" if phone else None,
+            "whatsapp_url": f"https://wa.me/{whatsapp.lstrip('+')}" if whatsapp else None}
 
 
 def _new_room() -> str:
@@ -80,12 +82,14 @@ async def family(db: AsyncSession, ctx: AuthContext) -> dict:
     for u in await users.household_users(db, ctx.household_id, active_only=True):
         if u.status != UserStatus.ACTIVE:
             continue
-        phone = u.phone
+        phone, whatsapp = u.phone, u.whatsapp
         members.append({"id": u.id, "name": u.full_name, "relationship": u.relationship_label,
-                        "you": u.id == ctx.user.id, "phone": phone, "has_phone": bool(phone), **call_links(phone)})
+                        "you": u.id == ctx.user.id, "phone": phone, "has_phone": bool(phone),
+                        "whatsapp": whatsapp, "whatsapp_same_as_phone": u.whatsapp_same_as_phone,
+                        **call_links(phone, whatsapp)})
     members.sort(key=lambda m: (not m["you"], m["name"].lower()))
     return {"household": hh.name, "links": _links(hh), "members": members,
-            "missing_phone": [m["name"] for m in members if not m["has_phone"]] if admin else []}
+            "missing_phone": [m["name"] for m in members if not m["has_phone"] and not m["whatsapp"]] if admin else []}
 
 
 CALL_METHODS = {"app": "app", "whatsapp": "WhatsApp group", "meet": "Google Meet"}

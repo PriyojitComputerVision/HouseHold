@@ -45,4 +45,7 @@ class ResetPasswordIn(BaseModel):
 class ProfileUpdateIn(BaseModel):
     full_name: str | None = Field(default=None, min_length=2, max_length=120)
     phone: str | None = Field(default=None, max_length=25)
+    # WhatsApp: same as the phone number (true), or a different number given in ``whatsapp`` (false).
+    whatsapp_same_as_phone: bool | None = None
+    whatsapp: str | None = Field(default=None, max_length=25)
     date_of_birth: date | None = None

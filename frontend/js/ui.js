@@ -221,3 +221,30 @@ export function bar(pctValue, level) {
   return h("div", { class: `bar ${level || ""}`, role: "progressbar", "aria-valuenow": String(w), "aria-valuemin": "0", "aria-valuemax": "100" },
     h("span", { style: { width: `${w}%` } }));
 }
+
+// WhatsApp number: "Same as mobile number" (default) or "A different number" with its own box.
+// Returns { el, payload() } where payload() gives the fields for PATCH /auth/me or /users/{id}.
+let whatsappSeq = 0;
+export function whatsappChoice(user) {
+  const name = `wa-choice-${++whatsappSeq}`;
+  const different = !!(user && user.whatsapp_same_as_phone === false);
+  const same = h("input", { type: "radio", name, value: "same", checked: !different });
+  const other = h("input", { type: "radio", name, value: "other", checked: different });
+  const number = h("input", { type: "tel", inputmode: "tel", maxlength: "25", value: (user && user.whatsapp) || "",
+    placeholder: "98765 43210", autocomplete: "off", "aria-label": "WhatsApp number" });
+  const box = h("div", { class: "field", hidden: !different }, number,
+    h("div", { class: "hint" }, "The number WhatsApp is set up on. A 10-digit Indian number gets +91 added."));
+  const sync = () => { box.hidden = !other.checked; if (other.checked) number.focus(); };
+  same.addEventListener("change", sync);
+  other.addEventListener("change", sync);
+  const el = h("fieldset", { class: "stack", style: { border: "0", padding: "0", margin: ".4rem 0" } },
+    h("legend", null, "WhatsApp number"),
+    h("label", { class: "check" }, same, "Same as mobile number"),
+    h("label", { class: "check" }, other, "A different number"),
+    box);
+  return {
+    el,
+    payload: () => (other.checked ? { whatsapp_same_as_phone: false, whatsapp: number.value.trim() }
+      : { whatsapp_same_as_phone: true }),
+  };
+}

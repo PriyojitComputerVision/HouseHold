@@ -153,6 +153,8 @@ async def me(ctx: AuthContext = SelfAny):
 async def update_me(body: ProfileUpdateIn, request: Request, db: DB,
                     ctx: AuthContext = guard("profile", "edit", roles=ANY_SIGNED_IN, allow_password_change=True)):
     user = await user_service.update_profile(db, ctx, ctx.user, full_name=body.full_name, phone=body.phone,
+                                             whatsapp=body.whatsapp,
+                                             whatsapp_same_as_phone=body.whatsapp_same_as_phone,
                                              date_of_birth=body.date_of_birth, ip=client_ip(request))
     ctx.user = user
     return me_out(ctx)
