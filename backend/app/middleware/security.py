@@ -71,6 +71,11 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         if request.url.path.startswith("/api/"):
             h.setdefault("Cache-Control", "no-store")
             h.setdefault("X-Robots-Tag", "noindex, nofollow")
+        else:
+            # Front-end files: the browser must check with the server before reusing its copy (a cheap 304
+            # when unchanged), so after a deploy every page gets matching new scripts. Without this,
+            # browsers guess a lifetime and can mix a new page script with an old cached module.
+            h.setdefault("Cache-Control", "no-cache")
         return response
 
 
