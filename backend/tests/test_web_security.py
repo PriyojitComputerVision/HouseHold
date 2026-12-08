@@ -152,3 +152,15 @@ def test_public_base_url_is_used_for_absolute_links(client):
         assert "<loc>https://household.example.com/login.html</loc>" in api.get("/sitemap.xml").text
     finally:
         object.__setattr__(s, "public_base_url", None)
+
+
+def test_frontend_files_are_revalidated_so_deploys_never_mix_old_and_new_scripts(client):
+    api = client.browser()
+    for path in ("/admin.html", "/js/ui.js", "/js/pages/admin.js", "/css/main.css"):
+        r = api.get(path)
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", path
+        # Revalidation is cheap: an unchanged file answers 304 with no body.
+        again = api.get(path, headers={"If-None-Match": r.headers["etag"]})
+        assert again.status_code == 304 and again.content == b"", path
+    assert api.get("/api/v1/auth/me").headers["cache-control"] == "no-store"
+    assert api.get("/robots.txt").headers["cache-control"] == "public, max-age=3600"
