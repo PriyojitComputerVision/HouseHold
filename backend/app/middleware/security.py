@@ -1,10 +1,11 @@
-"""Security middleware: security headers, CSRF double-submit check, rate limiting."""
+"""Security middleware: security headers, Origin check, CSRF double-submit check, rate limiting."""
 
 from __future__ import annotations
 
 import logging
 import time
 from collections import defaultdict, deque
+from urllib.parse import urlsplit
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -27,9 +28,11 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": {"code": code, "message": message, "details": None}})
 
 
-def build_csp() -> str:
-    from urllib.parse import urlsplit
+# Pages that embed Google Sign-In's iframe, which does not send Cross-Origin-Embedder-Policy headers itself.
+COEP_EXEMPT_PAGES = {"/login.html"}
 
+
+def build_csp() -> str:
     s = get_settings()
     connect = ["'self'", "https://accounts.google.com/gsi/"]
     if s.neon_auth_url:
@@ -55,12 +58,63 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         h.setdefault("X-Frame-Options", "DENY")
         h.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        # Popups (Google Sign-In) keep a link back to us; other windows are isolated from this one.
         h.setdefault("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+        # Our files may only be loaded by our own pages (blocks cross-site <script>/<img> inclusion and
+        # Spectre-style leaks of API responses).
+        h.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+        # Cross-origin subresources (e.g. Google profile pictures) load without cookies.
+        if request.url.path not in COEP_EXEMPT_PAGES:
+            h.setdefault("Cross-Origin-Embedder-Policy", "credentialless")
         if get_settings().secure_cookies:
             h.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         if request.url.path.startswith("/api/"):
             h.setdefault("Cache-Control", "no-store")
+            h.setdefault("X-Robots-Tag", "noindex, nofollow")
         return response
+
+
+def _origin_of(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}".lower()
+
+
+class OriginCheckMiddleware(BaseHTTPMiddleware):
+    """Reject state-changing API calls sent from another site (defence in depth next to CORS and CSRF).
+
+    Browsers always send Origin on cross-origin POST/PUT/PATCH/DELETE, so a request whose Origin is not
+    this site, PUBLIC_BASE_URL or one of CORS_ORIGINS came from a page we do not trust. Requests without
+    an Origin header (curl, server-to-server, older same-origin navigations) are left to the CSRF check.
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        origin = request.headers.get("origin")
+        if origin is not None and request.method in UNSAFE and request.url.path.startswith("/api/"):
+            if not self._allowed(request, origin):
+                log.warning("Cross-origin %s %s blocked (origin %r) from %s", request.method, request.url.path,
+                            origin[:100], request.client.host if request.client else "?")
+                return _error(403, "ORIGIN_DENIED", "This request came from another website and was blocked.")
+        return await call_next(request)
+
+    @staticmethod
+    def _allowed(request: Request, origin: str) -> bool:
+        if origin == "null":
+            return False
+        origin = origin.lower().rstrip("/")
+        s = get_settings()
+        trusted = set(s.cors_origins)
+        if s.public_base_url:
+            trusted.add(s.public_base_url.lower())
+        if origin in trusted:
+            return True
+        # Same site: compare host[:port] with what the client asked for (a browser on another site cannot set
+        # Host or X-Forwarded-Host). The scheme is not compared because a TLS proxy may hide it.
+        netloc = urlsplit(origin).netloc
+        hosts = {request.headers.get("host", "").lower()}
+        fwd = request.headers.get("x-forwarded-host")
+        if fwd:
+            hosts.add(fwd.split(",")[0].strip().lower())
+        return bool(netloc) and netloc in hosts
 
 
 class CSRFMiddleware(BaseHTTPMiddleware):

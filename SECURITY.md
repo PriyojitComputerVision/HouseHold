@@ -12,7 +12,8 @@ that passed CI. Security fixes go to `main` only.
 
 ## Reporting a vulnerability
 
-Please **do not open a public issue** for security problems.
+Please **do not open a public issue** for security problems. A running installation also publishes
+these details at `/.well-known/security.txt` (RFC 9116).
 
 Report them privately through GitHub: open the repository's **Security** tab and choose
 **Report a vulnerability**. Include:
@@ -38,5 +39,10 @@ not the live site, and never access or change other people's data.
 - Argon2id passwords, HttpOnly cookie sessions with CSRF protection, and sign-in lockouts.
 - E-mail addresses (with a blind index for look-ups) and phone numbers encrypted at rest (AES-256-GCM).
 - Strict Content-Security-Policy (no inline scripts or styles); API docs disabled in production.
+- Cross-origin isolation headers (COOP, COEP `credentialless`, CORP `same-origin`); CORS closed unless
+  explicit origins are configured, and state-changing API calls from other sites are refused (Origin check).
+- Household-scoped look-ups on every record ID (no IDOR), tested across households.
+- SQL only through SQLAlchemy bound parameters; a test rejects SQL text built from strings.
+- No `Server` banner; the API is marked `noindex`, and robots.txt keeps crawlers to the public pages.
 - Every change is checked in CI with ruff, bandit, pip-audit, the test suite and a Docker build;
   Dependabot keeps dependencies up to date.

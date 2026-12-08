@@ -26,6 +26,8 @@ services:
         value: "true"
       - key: FORCE_HTTPS
         value: "false"          # Render already redirects http -> https at its edge
+      - key: PUBLIC_BASE_URL
+        value: https://household-priyojit.onrender.com   # used in sitemap.xml, robots.txt, security.txt
       - key: FORWARDED_ALLOW_IPS
         value: "*"              # trust Render's proxy for the real client IP (rate limits, audit log)
       - key: DATABASE_SSL_VERIFY

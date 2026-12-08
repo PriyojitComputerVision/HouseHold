@@ -56,7 +56,9 @@ def main(argv: list[str] | None = None) -> None:
     shown = "127.0.0.1" if a.host in ("0.0.0.0", "::") else a.host  # noqa: S104  # nosec B104
     print(f"Household Expenses is starting on {scheme}://{shown}:{a.port}  (Ctrl+C to stop)", flush=True)
     uvicorn.run("app.main:app", host=a.host, port=a.port, proxy_headers=True, forwarded_allow_ips=s.forwarded_allow_ips,
-                log_level=s.log_level.lower(), access_log=False, **kwargs)
+                log_level=s.log_level.lower(), access_log=False,
+                server_header=False,  # no "Server: uvicorn" banner revealing the software
+                **kwargs)
 
 
 if __name__ == "__main__":

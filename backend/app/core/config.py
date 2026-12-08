@@ -12,6 +12,20 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = BACKEND_DIR.parent
 
 
+def _is_origin(value: str) -> bool:
+    """True for a bare web origin: http(s)://host[:port] with nothing else."""
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(value)
+        _ = parts.port  # raises ValueError for a bad port
+    except ValueError:
+        return False
+    return (parts.scheme in ("http", "https") and bool(parts.hostname) and "*" not in value
+            and not parts.username and not parts.password and parts.path == "" and not parts.query
+            and not parts.fragment)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=(str(PROJECT_ROOT / ".env"), str(BACKEND_DIR / ".env")),
@@ -58,6 +72,8 @@ class Settings(BaseSettings):
     ssl_keyfile: Path | None = None
     force_https: bool = False  # redirect http:// to https:// (use behind a TLS proxy or with SSL_CERTFILE)
     cookie_samesite: str = "lax"
+    # Extra origins (scheme://host[:port]) allowed to call the API cross-origin with cookies. Normally empty:
+    # the front end is served by this app, so every call is same-origin. "*" is refused (credentials).
     cors_origins: list[str] = Field(default_factory=list)
     trusted_hosts: list[str] = Field(default_factory=lambda: ["*"])
 
@@ -76,6 +92,12 @@ class Settings(BaseSettings):
     # Proxies whose X-Forwarded-For / X-Forwarded-Proto headers are trusted ("*" on Render, Railway etc.).
     forwarded_allow_ips: str = "127.0.0.1"
     default_household_name: str = "My Household"
+    # Public address of the site (e.g. https://household.example.com), used for absolute URLs in
+    # sitemap.xml, robots.txt and security.txt. When empty the request's own address is used.
+    public_base_url: str | None = None
+    # security.txt (RFC 9116): where to report vulnerabilities, and the disclosure policy.
+    security_contact: str = "https://github.com/PriyojitComputerVision/HouseHold/security/advisories/new"
+    security_policy_url: str = "https://github.com/PriyojitComputerVision/HouseHold/blob/main/SECURITY.md"
 
     # Google OAuth (optional)
     google_client_id: str | None = None
@@ -102,7 +124,7 @@ class Settings(BaseSettings):
     @field_validator("ssl_certfile", "ssl_keyfile", "google_service_account_file", "google_client_id",
                      "neon_auth_url", "neon_auth_jwks_url", "s3_bucket", "aws_endpoint_url_s3", "aws_access_key_id",
                      "aws_secret_access_key", "aws_region", "email_encryption_key", "super_admin_email",
-                     "super_admin_user_id", "super_admin_initial_password", mode="before")
+                     "super_admin_user_id", "super_admin_initial_password", "public_base_url", mode="before")
     @classmethod
     def _empty_is_none(cls, v):
         """An empty value in .env means 'not configured' (never Path('.') or '')."""
@@ -115,6 +137,28 @@ class Settings(BaseSettings):
     def _split_csv(cls, v):
         if isinstance(v, str):
             return [s.strip() for s in v.split(",") if s.strip()]
+        return v
+
+    @field_validator("cors_origins")
+    @classmethod
+    def _valid_origins(cls, v: list[str]) -> list[str]:
+        out = []
+        for origin in v:
+            origin = origin.rstrip("/")
+            if not _is_origin(origin):
+                raise ValueError(f"CORS_ORIGINS entries must be plain origins like https://app.example.com "
+                                 f"(no '*', path, query or credentials): {origin!r}")
+            out.append(origin.lower())
+        return out
+
+    @field_validator("public_base_url")
+    @classmethod
+    def _valid_base_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.rstrip("/")
+        if not _is_origin(v):
+            raise ValueError("PUBLIC_BASE_URL must look like https://household.example.com (no path)")
         return v
 
     @property

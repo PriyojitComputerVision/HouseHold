@@ -124,7 +124,9 @@ class ExpenseQuery(BaseModel):
     search: str | None = Field(default=None, max_length=100)
     min_amount: Decimal | None = None
     max_amount: Decimal | None = None
-    sort: str = "-expense_date"
+    # Only known columns (mapped to SQL by expense_service.SORT_FIELDS); never passed to SQL as text.
+    sort: str = Field(default="-expense_date",
+                      pattern=r"^-?(expense_date|amount|description|created_at|category|payment_method)$")
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=50, ge=1, le=500)
 

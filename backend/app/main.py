@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
+from app.api.site_meta import router as site_meta_router
 from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
@@ -19,6 +20,7 @@ from app.database.session import SessionLocal, dispose_engine
 from app.middleware.security import (
     CSRFMiddleware,
     HTTPSRedirectMiddleware,
+    OriginCheckMiddleware,
     RateLimitMiddleware,
     SecurityHeadersMiddleware,
 )
@@ -62,14 +64,18 @@ def create_app() -> FastAPI:
     # Order: last added runs first.
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(RateLimitMiddleware)
+    app.add_middleware(OriginCheckMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
+    # CORS: same-origin only unless CORS_ORIGINS lists explicit trusted origins (never "*", validated in config).
+    # Without this middleware browsers send no CORS headers back, so other sites cannot read API responses.
     if settings.cors_origins:
         app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=True,
                            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-                           allow_headers=["Content-Type", "X-CSRF-Token"])
+                           allow_headers=["Content-Type", "X-CSRF-Token"], max_age=600)
     if settings.force_https:
         app.add_middleware(HTTPSRedirectMiddleware)
     app.include_router(api_router)
+    app.include_router(site_meta_router)
 
     @app.get("/health", include_in_schema=False)
     async def health():

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.core.timeutils import month_bounds, utcnow
+from app.database.sql import LIKE_ESCAPE, contains_pattern
 from app.integrations.google_sheets import queue as sheets_queue
 from app.models import Category, Expense, Subcategory, User
 from app.models.enums import PaymentMethod, RoleCode, SyncOp, UserStatus
@@ -214,12 +215,11 @@ def _apply_filters(stmt: Select, household_id: int, q: ExpenseQuery) -> Select:
     if q.max_amount is not None:
         stmt = stmt.where(Expense.amount <= q.max_amount)
     if q.search:
-        term = q.search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        like = f"%{term}%"
-        stmt = stmt.where(or_(Expense.description.ilike(like, escape="\\"), Expense.notes.ilike(like, escape="\\"),
-                              cast(Expense.tags, String).ilike(like, escape="\\"),
+        like, esc = contains_pattern(q.search), LIKE_ESCAPE
+        stmt = stmt.where(or_(Expense.description.ilike(like, escape=esc), Expense.notes.ilike(like, escape=esc),
+                              cast(Expense.tags, String).ilike(like, escape=esc),
                               Expense.category_id.in_(select(Category.id).where(
-                                  Category.household_id == household_id, Category.name.ilike(like, escape="\\")))))
+                                  Category.household_id == household_id, Category.name.ilike(like, escape=esc)))))
     return stmt
 
 

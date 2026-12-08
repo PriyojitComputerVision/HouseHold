@@ -9,10 +9,12 @@ from typing import Annotated
 from fastapi import APIRouter, File, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
+from pydantic import ValidationError as SchemaError
 
 from app.api.deps import DB, client_ip
 from app.api.guards import ADMIN_UP, guard
 from app.api.v1.serializers import jsonable
+from app.core.errors import ValidationFailed
 from app.models.enums import Perm
 from app.schemas.expense import ExpenseCreate, ExpenseQuery, ExpenseUpdate
 from app.services import category_service, expense_service, receipt_service
@@ -25,9 +27,13 @@ def _query(year: int | None, month: int | None, date_from: date | None, date_to:
            category_id: list[int] | None, paid_by_id: list[int] | None, payment_method: list[str] | None,
            search: str | None, min_amount: Decimal | None, max_amount: Decimal | None, sort: str, page: int,
            page_size: int) -> ExpenseQuery:
-    return ExpenseQuery(year=year, month=month, date_from=date_from, date_to=date_to, category_id=category_id,
-                        paid_by_id=paid_by_id, payment_method=payment_method, search=search, min_amount=min_amount,
-                        max_amount=max_amount, sort=sort, page=page, page_size=page_size)
+    try:
+        return ExpenseQuery(year=year, month=month, date_from=date_from, date_to=date_to, category_id=category_id,
+                            paid_by_id=paid_by_id, payment_method=payment_method, search=search,
+                            min_amount=min_amount, max_amount=max_amount, sort=sort, page=page, page_size=page_size)
+    except SchemaError as exc:
+        fields = sorted({str(e["loc"][0]) for e in exc.errors() if e.get("loc")})
+        raise ValidationFailed("Some filters are not valid.", details=[{"field": f} for f in fields]) from None
 
 
 @router.get("")
