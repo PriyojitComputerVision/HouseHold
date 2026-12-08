@@ -164,3 +164,19 @@ def test_frontend_files_are_revalidated_so_deploys_never_mix_old_and_new_scripts
         assert again.status_code == 304 and again.content == b"", path
     assert api.get("/api/v1/auth/me").headers["cache-control"] == "no-store"
     assert api.get("/robots.txt").headers["cache-control"] == "public, max-age=3600"
+
+
+def test_source_maps_are_neither_referenced_nor_served(client, tmp_path):
+    from app.core.config import get_settings
+    from app.main import FrontendFiles
+
+    frontend = get_settings().frontend_dir
+    for script in frontend.rglob("*.js"):
+        if "node_modules" not in script.parts:
+            assert "sourceMappingURL" not in script.read_text(encoding="utf-8"), script
+    api = client.browser()
+    assert api.get("/vendor/chart.umd.min.js").status_code == 200
+    assert api.get("/vendor/chart.umd.min.js.map").status_code == 404
+    # Even a map file that ends up on disk is refused.
+    (tmp_path / "app.js.map").write_text("{}")
+    assert FrontendFiles(directory=tmp_path).lookup_path("app.js.map") == ("", None)
