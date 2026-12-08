@@ -230,3 +230,33 @@ def test_whatsapp_same_as_phone_or_a_different_number(client):
     # Another member cannot change someone else's numbers.
     other = client.make_user(admin, "wanosy")
     assert other.patch(f"/api/v1/users/{mid}", json={"whatsapp_same_as_phone": True}).status_code in (403, 404)
+
+
+def test_whatsapp_invite_per_person_and_birthday_wish(client):
+    from urllib.parse import parse_qs, urlsplit
+
+    from app.core.timeutils import today
+
+    admin = client.super_admin()
+    a = client.make_user(admin, "inva")
+    client.make_user(admin, "invb")
+    ids = {u["user_id"]: u["id"] for u in admin.get("/api/v1/users").json()}
+    a.patch("/api/v1/auth/me", json={"phone": "98765 43210", "whatsapp_same_as_phone": False, "whatsapp": "91234 56789"})
+
+    r = admin.post("/api/v1/family/conference", json={"member_ids": [ids["inva"], ids["invb"]]}).json()
+    inv = {i["id"]: i for i in r["invites"]}
+    # Uses the WhatsApp number (not the mobile number), with the invite typed in.
+    url = urlsplit(inv[ids["inva"]]["whatsapp_url"])
+    assert url.netloc == "wa.me" and url.path == "/919123456789"
+    assert parse_qs(url.query)["text"] == [r["share_text"]] and r["url"] in r["share_text"]
+    # No number: no WhatsApp button (the in-app notification still goes out).
+    assert inv[ids["invb"]]["whatsapp_url"] is None and "Invb User" in r["invited"]
+
+    # Birthday wish button only on the day, to the person's WhatsApp number.
+    t = today()
+    admin.patch(f"/api/v1/users/{ids['inva']}", json={"date_of_birth": t.replace(year=t.year - 30).isoformat()
+                                                      if not (t.month == 2 and t.day == 29) else "1996-02-29"})
+    b = {x["user_pk"]: x for x in admin.get("/api/v1/birthdays").json()["upcoming"]}
+    wish = urlsplit(b[ids["inva"]]["wish_whatsapp_url"])
+    assert wish.path == "/919123456789" and "Happy birthday, Inva" in parse_qs(wish.query)["text"][0]
+    assert b[ids["invb"]]["wish_whatsapp_url"] is None  # not their birthday (and no number)

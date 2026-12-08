@@ -102,6 +102,8 @@ async function loadBirthdays(me) {
     soon.length ? h("ul", { class: "birthday-list" }, soon.map((b) => h("li", { class: `row${b.days_until <= 7 ? " soon" : ""}` },
       h("div", null, h("strong", null, b.name), b.relationship ? h("span", { class: "muted" }, ` (${b.relationship})`) : null, h("div", { class: "muted" }, `${b.birthday} · turns ${b.turning} · ${when(b)}`)),
       h("span", { class: "spacer" }),
+      b.wish_whatsapp_url && b.user_pk !== me.id ? h("a", { class: "btn small primary", href: b.wish_whatsapp_url, target: "_blank",
+        rel: "noopener noreferrer", "aria-label": `Wish ${b.name} a happy birthday on WhatsApp` }, "💬 Wish on WhatsApp") : null,
       h("a", { class: "btn small", href: b.google_calendar_url, target: "_blank", rel: "noopener noreferrer" },
         "📅 Add to Google Calendar")))) : null,
     data.missing.length ? h("p", { class: "muted" }, `${data.missing.length} ${data.missing.length === 1 ? "person has" : "people have"} no birthday yet — `,
@@ -144,6 +146,24 @@ async function loadFamily(me) {
     settings));
 }
 
+// One WhatsApp button per invited person: it opens their chat with the invite already typed, so it is
+// just "Send" (WhatsApp never lets a website send by itself). Tapped buttons are ticked off.
+function invitesOnWhatsApp(invites) {
+  const reachable = (invites || []).filter((i) => i.whatsapp_url);
+  const missing = (invites || []).filter((i) => !i.whatsapp_url);
+  if (!reachable.length && !missing.length) return null;
+  return h("div", { class: "stack" },
+    reachable.length ? h("p", null, "To reach them faster, send the link on WhatsApp. Each button opens that person's chat with the message ready — just tap Send:") : null,
+    reachable.length ? h("ul", { class: "birthday-list" }, reachable.map((i) => {
+      const done = h("span", { class: "muted", hidden: true }, "✓ Opened");
+      const btn = h("a", { class: "btn small primary", href: i.whatsapp_url, target: "_blank", rel: "noopener noreferrer",
+        "aria-label": `Send the call link to ${i.name} on WhatsApp`,
+        onclick: () => { done.hidden = false; btn.classList.remove("primary"); } }, `💬 Send to ${i.name}`);
+      return h("li", { class: "row" }, btn, done);
+    })) : null,
+    missing.length ? h("p", { class: "muted" }, `No WhatsApp number for ${missing.map((i) => i.name).join(", ")} — they still get the in-app notification.`) : null);
+}
+
 // Conference call: everyone is ticked by default; untick anyone, choose video or voice, and start.
 // The chosen members get an in-app notification with the join link; it can also be shared on WhatsApp.
 function conferenceDialog(f) {
@@ -177,9 +197,9 @@ function conferenceDialog(f) {
           body: h("div", { class: "stack" },
             h("p", null, `${r.invited.join(", ")} ${r.invited.length === 1 ? "has" : "have"} been notified in the app.`),
             r.method === "whatsapp" ? h("p", null, "In the WhatsApp group, tap the 📞 or 📹 button to start the group call.") : null,
-            h("p", { class: "muted" }, "To reach them faster, also send the link on WhatsApp:")),
+            invitesOnWhatsApp(r.invites)),
           actions: [
-            { label: "💬 Send on WhatsApp", handler: () => { window.open(`https://wa.me/?text=${encodeURIComponent(r.share_text)}`, "_blank", "noopener"); return false; } },
+            { label: "💬 Send to someone else", handler: () => { window.open(`https://wa.me/?text=${encodeURIComponent(r.share_text)}`, "_blank", "noopener"); return false; } },
             waGroup ? { label: "Open family group", handler: () => { window.open(waGroup, "_blank", "noopener"); return false; } } : null,
             { label: "Join the call", kind: "primary", handler: () => { window.open(r.url, "_blank", "noopener"); } },
           ].filter(Boolean),
