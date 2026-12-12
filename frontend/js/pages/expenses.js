@@ -1,10 +1,10 @@
-// Monthly expense sheet: rows grouped by date, week, month or contributor (with group totals), weekly + category totals,
+// Monthly expense sheet: rows grouped by person, date, week, month or year (with group totals), weekly + category totals,
 // tick rows to get an instant auto-sum (Sum / Count / Average / Min / Max / % of month),
 // filters, sorting, pagination, CSV import/export.
 import { api, broadcast, download, onBroadcast } from "../api.js";
 import { initShell, run } from "../shell.js";
 import {
-  $, addMonths, busy, clear, confirmDialog, debounce, dialog, errorText, fmtDate, groupKeyOf, h, methodLabel, money, monthName,
+  $, addMonths, busy, clear, confirmDialog, debounce, dialog, errorText, fmtDate, groupKeyOf, groupLabel, GROUP_BY as GROUPS, h, methodLabel, money, monthName,
   params, PAYMENT_METHODS, pct, select, sumMoney, toast, toNum,
 } from "../ui.js";
 
@@ -12,7 +12,7 @@ let me;
 let cats = [];
 let members = [];
 const st = { year: 0, month: 0, sort: "expense_date", page: 1, page_size: 200, search: "", category_id: "", payment_method: "", paid_by_id: "", min_amount: "", max_amount: "", mode: "month", group_by: "date" };
-const GROUP_BY = [["", "No grouping"], ["date", "Date"], ["week", "Week"], ["month", "Month"], ["contributor", "Contributor (paid by)"]];
+const GROUP_BY = [["", "No grouping"], ...GROUPS];
 let rows = [];
 let groups = new Map();
 let monthTotal = 0;
@@ -79,23 +79,13 @@ function rowActions(r) {
     } }, "🗑") : null);
 }
 
-function groupLabel(key, g) {
-  if (st.group_by === "contributor") return `👤 ${g ? g.label : "Unassigned"}`;
-  if (st.group_by === "month") return `📅 ${monthName(+key.slice(0, 4), +key.slice(5, 7))}`;
-  if (st.group_by === "week") {
-    const [y, m, d] = key.split("-").map(Number);
-    const end = new Date(Date.UTC(y, m - 1, d + 6)).toISOString().slice(0, 10);
-    return `🗓 Week ${fmtDate(key)} – ${fmtDate(end)}`;
-  }
-  return fmtDate(key);
-}
-
 function groupRow(key, shown) {
   const g = groups.get(key);
   const count = g ? g.count : shown;
   const more = count > shown ? ` · ${shown} on this page` : "";
   return h("tr", { class: "day-total group-head" }, h("td", { "data-label": "" }),
-    h("td", { colspan: "4", "data-label": "" }, groupLabel(key, g), h("span", { class: "muted" }, ` · ${count} ${count === 1 ? "entry" : "entries"}${more}`)),
+    h("td", { colspan: "4", "data-label": "" }, h("span", null, groupLabel(st.group_by, key, g?.label),
+      h("span", { class: "muted" }, ` · ${count} ${count === 1 ? "entry" : "entries"}${more}`))),
     h("td", { class: "num", "data-label": "Group total" }, money(g ? g.amount : sumMoney(rows.filter((r) => groupKeyOf(r, st.group_by) === key).map((r) => r.amount)))),
     h("td", { colspan: "3", class: "hide-sm" }));
 }
@@ -236,7 +226,7 @@ async function main() {
   const amt = debounce(() => { st.min_amount = minA.value; st.max_amount = maxA.value; st.page = 1; load(); }, 400);
   minA.addEventListener("input", amt); maxA.addEventListener("input", amt);
   const canHousehold = me.is_admin;
-  const groupSel = select("group_by", GROUP_BY, st.group_by, { id: "groupBy" });
+  const groupSel = select("group_by", GROUP_BY, st.group_by, { id: "groupBy", style: { width: "auto", minWidth: "12rem", maxWidth: "100%" } });
   groupSel.addEventListener("change", () => { st.group_by = groupSel.value; st.page = 1; load(); });
 
   clear($("main"),

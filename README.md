@@ -14,7 +14,7 @@ while the app wakes up.
 ## What it does
 
 - **Expenses:** add, edit and delete your own entries, with a built-in calculator (`120+45.5`, `-10%`),
-  receipts, duplicate warnings, import/export, grouping by date, week, month or person with group totals,
+  receipts, duplicate warnings, import/export, grouping by person, date, week, month or year (also on the dashboard),
   a day-by-day auto-sum and live totals.
 - **Budgets:** monthly and per-category budgets, ±% adjustments with a live preview, copy last month,
   and alerts at 70 / 85 / 100 %.

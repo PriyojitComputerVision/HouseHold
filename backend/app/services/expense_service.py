@@ -251,7 +251,7 @@ async def list_expenses(db: AsyncSession, ctx: AuthContext, q: ExpenseQuery) -> 
 
 
 def _group_key(group_by: str):
-    """The value rows are grouped on: a date (day, Monday of the week, first of the month) or the payer's id."""
+    """The value rows are grouped on: a date (the day, Monday of the week, 1st of the month or 1 January) or the payer's id."""
     if group_by == "contributor":
         return Expense.paid_by_id
     if group_by == "date":

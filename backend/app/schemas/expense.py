@@ -131,7 +131,7 @@ class ExpenseQuery(BaseModel):
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=50, ge=1, le=500)
     # Rows come back ordered by group first, with per-group totals over every matching row (not just the page).
-    group_by: Literal["date", "week", "month", "contributor"] | None = None
+    group_by: Literal["date", "week", "month", "year", "contributor"] | None = None
 
 
 class BulkImportResult(BaseModel):

@@ -265,7 +265,7 @@ def test_bank_transfer_method_and_report_file_name(client):
     assert re.fullmatch(r"[a-z0-9-]+_[A-Z][a-z]+_\d{2}-\d{2}-\d{4}_\d{2}-\d{2}(AM|PM)_IST\.pdf", name), name
 
 
-def test_group_by_date_week_month_and_contributor(client):
+def test_group_by_date_week_month_year_and_contributor(client):
     admin = client.super_admin()
     papa = client.make_user(admin, "papa")
     papa_id = papa.get("/api/v1/auth/me").json()["id"]
@@ -287,6 +287,8 @@ def test_group_by_date_week_month_and_contributor(client):
     month = grouped("month")
     assert [(g["key"], g["count"], g["amount"]) for g in month["groups"]] == [
         ("2026-12-01", 1, "1.00"), ("2026-11-01", 5, "135.75")]
+    year = grouped("year")
+    assert [(g["key"], g["count"], g["amount"]) for g in year["groups"]] == [("2026-01-01", 6, "136.75")]
     week = grouped("week", sort="expense_date")
     assert [(g["key"], g["count"], g["amount"]) for g in week["groups"]] == [
         ("2026-11-02", 4, "128.50"), ("2026-11-09", 1, "7.25"), ("2026-11-30", 1, "1.00")]
