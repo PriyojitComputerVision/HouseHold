@@ -30,7 +30,7 @@ Then open a pull request into `main` on GitHub (GitHub shows a **Compare & pull 
 | --- | --- |
 | Backend (lint, security, tests) | Ruff, Bandit, pip-audit, Alembic migration check, the full pytest suite on PostgreSQL 17 |
 | Frontend (syntax, unit tests) | Syntax check of every script and the calculator unit tests |
-| Docker image builds and starts | Builds the image and checks that `/health` answers |
+| Docker image builds and starts | Builds the image and checks that `/health` answers. Docker layers are cached in GitHub Actions (`type=gha`), so only the code layers rebuild; the step normally takes under a minute |
 
 The branch must also be up to date with `main`. If it is behind, use **Update branch** on the pull
 request, and CI runs again. Review comments must be resolved before merging.
