@@ -7,6 +7,7 @@ investments, analytics and forecasts, built to be easy for elders.
 
 ## Pages
 
+- [Expenses page](Expenses-Page): browsing, filtering and grouping expenses (by date, week, month or person).
 - [Contributing and pull requests](Contributing-and-Pull-Requests): how changes reach `main` (pull requests only).
 - [Branch protection ruleset](Branch-Protection-Ruleset): what the `main` ruleset enforces and how to apply it.
 - [Security](Security): how the app and its data are protected.

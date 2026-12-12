@@ -1,6 +1,7 @@
 **Household Expenses**
 
 - [Home](Home)
+- [Expenses page](Expenses-Page)
 - [Contributing and pull requests](Contributing-and-Pull-Requests)
 - [Branch protection ruleset](Branch-Protection-Ruleset)
 - [Security](Security)

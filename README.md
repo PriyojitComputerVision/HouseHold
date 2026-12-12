@@ -14,7 +14,8 @@ while the app wakes up.
 ## What it does
 
 - **Expenses:** add, edit and delete your own entries, with a built-in calculator (`120+45.5`, `-10%`),
-  receipts, duplicate warnings, import/export, a day-by-day auto-sum and live totals.
+  receipts, duplicate warnings, import/export, grouping by date, week, month or person with group totals,
+  a day-by-day auto-sum and live totals.
 - **Budgets:** monthly and per-category budgets, ±% adjustments with a live preview, copy last month,
   and alerts at 70 / 85 / 100 %.
 - **Recurring payments:** rent, bills and EMIs are added automatically on schedule.
