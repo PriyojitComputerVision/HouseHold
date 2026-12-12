@@ -26,11 +26,12 @@ router = APIRouter(prefix="/expenses", tags=["expenses"])
 def _query(year: int | None, month: int | None, date_from: date | None, date_to: date | None,
            category_id: list[int] | None, paid_by_id: list[int] | None, payment_method: list[str] | None,
            search: str | None, min_amount: Decimal | None, max_amount: Decimal | None, sort: str, page: int,
-           page_size: int) -> ExpenseQuery:
+           page_size: int, group_by: str | None = None) -> ExpenseQuery:
     try:
         return ExpenseQuery(year=year, month=month, date_from=date_from, date_to=date_to, category_id=category_id,
                             paid_by_id=paid_by_id, payment_method=payment_method, search=search,
-                            min_amount=min_amount, max_amount=max_amount, sort=sort, page=page, page_size=page_size)
+                            min_amount=min_amount, max_amount=max_amount, sort=sort, page=page, page_size=page_size,
+                            group_by=group_by or None)
     except SchemaError as exc:
         fields = sorted({str(e["loc"][0]) for e in exc.errors() if e.get("loc")})
         raise ValidationFailed("Some filters are not valid.", details=[{"field": f} for f in fields]) from None
@@ -43,11 +44,11 @@ async def list_expenses(
     category_id: Annotated[list[int] | None, Query()] = None, paid_by_id: Annotated[list[int] | None, Query()] = None,
     payment_method: Annotated[list[str] | None, Query()] = None, search: str | None = None,
     min_amount: Decimal | None = None, max_amount: Decimal | None = None, sort: str = "-expense_date",
-    page: int = 1, page_size: int = 50,
+    page: int = 1, page_size: int = 50, group_by: str | None = None,
     ctx: AuthContext = guard("expense", "list"),
 ):
     q = _query(year, month, date_from, date_to, category_id, paid_by_id, payment_method, search, min_amount,
-               max_amount, sort, page, page_size)
+               max_amount, sort, page, page_size, group_by)
     return jsonable(await expense_service.list_expenses(db, ctx, q))
 
 

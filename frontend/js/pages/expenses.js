@@ -1,18 +1,20 @@
-// Monthly expense sheet: rows grouped by day with day totals, weekly + category totals,
+// Monthly expense sheet: rows grouped by date, week, month or contributor (with group totals), weekly + category totals,
 // tick rows to get an instant auto-sum (Sum / Count / Average / Min / Max / % of month),
 // filters, sorting, pagination, CSV import/export.
 import { api, broadcast, download, onBroadcast } from "../api.js";
 import { initShell, run } from "../shell.js";
 import {
-  $, addMonths, busy, clear, confirmDialog, debounce, dialog, errorText, fmtDate, h, methodLabel, money, monthName,
+  $, addMonths, busy, clear, confirmDialog, debounce, dialog, errorText, fmtDate, groupKeyOf, h, methodLabel, money, monthName,
   params, PAYMENT_METHODS, pct, select, sumMoney, toast, toNum,
 } from "../ui.js";
 
 let me;
 let cats = [];
 let members = [];
-const st = { year: 0, month: 0, sort: "expense_date", page: 1, page_size: 200, search: "", category_id: "", payment_method: "", paid_by_id: "", min_amount: "", max_amount: "", mode: "month" };
+const st = { year: 0, month: 0, sort: "expense_date", page: 1, page_size: 200, search: "", category_id: "", payment_method: "", paid_by_id: "", min_amount: "", max_amount: "", mode: "month", group_by: "date" };
+const GROUP_BY = [["", "No grouping"], ["date", "Date"], ["week", "Week"], ["month", "Month"], ["contributor", "Contributor (paid by)"]];
 let rows = [];
+let groups = new Map();
 let monthTotal = 0;
 const selected = new Set();
 let highlight = null;
@@ -20,7 +22,7 @@ let highlight = null;
 function q() {
   const p = { sort: st.sort, page: st.page, page_size: st.page_size, search: st.search || undefined,
     category_id: st.category_id || undefined, payment_method: st.payment_method || undefined, paid_by_id: st.paid_by_id || undefined,
-    min_amount: st.min_amount || undefined, max_amount: st.max_amount || undefined };
+    min_amount: st.min_amount || undefined, max_amount: st.max_amount || undefined, group_by: st.group_by || undefined };
   if (st.mode === "month") Object.assign(p, { year: st.year, month: st.month });
   return p;
 }
@@ -77,20 +79,35 @@ function rowActions(r) {
     } }, "🗑") : null);
 }
 
+function groupLabel(key, g) {
+  if (st.group_by === "contributor") return `👤 ${g ? g.label : "Unassigned"}`;
+  if (st.group_by === "month") return `📅 ${monthName(+key.slice(0, 4), +key.slice(5, 7))}`;
+  if (st.group_by === "week") {
+    const [y, m, d] = key.split("-").map(Number);
+    const end = new Date(Date.UTC(y, m - 1, d + 6)).toISOString().slice(0, 10);
+    return `🗓 Week ${fmtDate(key)} – ${fmtDate(end)}`;
+  }
+  return fmtDate(key);
+}
+
+function groupRow(key, shown) {
+  const g = groups.get(key);
+  const count = g ? g.count : shown;
+  const more = count > shown ? ` · ${shown} on this page` : "";
+  return h("tr", { class: "day-total group-head" }, h("td", { "data-label": "" }),
+    h("td", { colspan: "4", "data-label": "" }, groupLabel(key, g), h("span", { class: "muted" }, ` · ${count} ${count === 1 ? "entry" : "entries"}${more}`)),
+    h("td", { class: "num", "data-label": "Group total" }, money(g ? g.amount : sumMoney(rows.filter((r) => groupKeyOf(r, st.group_by) === key).map((r) => r.amount)))),
+    h("td", { colspan: "3", class: "hide-sm" }));
+}
+
 function renderTable() {
   const tbody = h("tbody");
-  const groupByDay = st.mode === "month" && st.sort.replace("-", "") === "expense_date";
-  let day = null;
-  let dayRows = [];
-  const flush = () => {
-    if (!groupByDay || !dayRows.length) return;
-    tbody.appendChild(h("tr", { class: "day-total" }, h("td", { "data-label": "" }), h("td", { colspan: "4", "data-label": "" }, `Total for ${fmtDate(day)} (${dayRows.length})`),
-      h("td", { class: "num", "data-label": "Day total" }, money(sumMoney(dayRows.map((x) => x.amount)))), h("td", { colspan: "3", class: "hide-sm" })));
-    dayRows = [];
-  };
+  let key = null;
   for (const r of rows) {
-    if (groupByDay && r.expense_date !== day) { flush(); day = r.expense_date; }
-    dayRows.push(r);
+    if (st.group_by && groupKeyOf(r, st.group_by) !== key) {
+      key = groupKeyOf(r, st.group_by);
+      tbody.appendChild(groupRow(key, rows.filter((x) => groupKeyOf(x, st.group_by) === key).length));
+    }
     const cb = h("input", { type: "checkbox", checked: selected.has(r.id), "aria-label": `Select ${r.description}`, onchange: (e) => {
       if (e.target.checked) selected.add(r.id); else selected.delete(r.id);
       e.target.closest("tr").classList.toggle("selected", e.target.checked);
@@ -110,7 +127,6 @@ function renderTable() {
     if (highlight === r.id) { tr.style.outline = "3px solid var(--focus)"; setTimeout(() => tr.scrollIntoView({ block: "center" }), 100); }
     tbody.appendChild(tr);
   }
-  flush();
   const all = h("input", { type: "checkbox", "aria-label": "Select all shown", checked: rows.length > 0 && rows.every((r) => selected.has(r.id)), onchange: (e) => {
     rows.forEach((r) => (e.target.checked ? selected.add(r.id) : selected.delete(r.id)));
     renderTable();
@@ -149,11 +165,14 @@ async function loadSummary() {
 
 async function load() {
   $("#monthLabel").textContent = st.mode === "month" ? monthName(st.year, st.month) : "All dates";
-  history.replaceState(null, "", st.mode === "month" ? `?month=${st.year}-${String(st.month).padStart(2, "0")}` : "?all=1");
+  const url = new URLSearchParams(st.mode === "month" ? { month: `${st.year}-${String(st.month).padStart(2, "0")}` } : { all: "1" });
+  if (st.group_by !== "date") url.set("group", st.group_by || "none");
+  history.replaceState(null, "", `?${url}`);
   $("#tbl").classList.add("loading");
   try {
     const [res] = await Promise.all([api.get("/expenses", q()), loadSummary()]);
     rows = res.items;
+    groups = new Map((res.groups || []).map((g) => [String(g.key ?? ""), g]));
     $("#tbl").dataset.total = res.total_amount;
     for (const id of [...selected]) if (!rows.some((r) => r.id === id)) selected.delete(id);
     renderTable();
@@ -199,6 +218,8 @@ async function main() {
   [st.year, st.month] = today.split("-").map(Number);
   if (p.month && /^\d{4}-\d{2}$/.test(p.month)) [st.year, st.month] = p.month.split("-").map(Number);
   if (p.all) st.mode = "all";
+  if (p.group === "none") st.group_by = "";
+  else if (GROUP_BY.some(([v]) => v && v === p.group)) st.group_by = p.group;
   highlight = p.highlight ? +p.highlight : null;
   [cats, members] = await Promise.all([api.get("/categories"), api.get("/users/members")]);
 
@@ -215,6 +236,8 @@ async function main() {
   const amt = debounce(() => { st.min_amount = minA.value; st.max_amount = maxA.value; st.page = 1; load(); }, 400);
   minA.addEventListener("input", amt); maxA.addEventListener("input", amt);
   const canHousehold = me.is_admin;
+  const groupSel = select("group_by", GROUP_BY, st.group_by, { id: "groupBy" });
+  groupSel.addEventListener("change", () => { st.group_by = groupSel.value; st.page = 1; load(); });
 
   clear($("main"),
     h("div", { class: "page-head" }, h("h1", null, "Expenses"), h("a", { class: "btn primary big", href: "/add-expense.html" }, "➕ Add expense")),
@@ -225,6 +248,8 @@ async function main() {
         h("button", { class: "btn", type: "button", onclick: () => go(1), "aria-label": "Next month" }, "Next ›"),
         h("button", { class: "btn small", type: "button", onclick: () => { [st.year, st.month] = today.split("-").map(Number); go(0); } }, "This month"),
         h("button", { class: "btn small", type: "button", onclick: () => { st.mode = "all"; st.page = 1; load(); } }, "All dates")),
+      h("div", { class: "row group-by", style: { justifyContent: "center", marginTop: ".6rem" } },
+        h("label", { for: "groupBy", style: { fontWeight: 600 } }, "Group by"), groupSel),
       h("details", { style: { marginTop: ".6rem" } }, h("summary", { style: { cursor: "pointer", fontWeight: 600 } }, "🔍 Search & filters"),
         h("div", { class: "grid cols-3", style: { marginTop: ".6rem" } }, search,
           filt("category_id", [["", "All categories"], ...cats.map((c) => [c.id, `${c.icon} ${c.name}`])], "Category"),

@@ -9,8 +9,9 @@ import math
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import Select, String, cast, func, or_, select
+from sqlalchemy import Date, DateTime, Select, String, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.core.timeutils import month_bounds, utcnow
@@ -231,11 +232,63 @@ async def list_expenses(db: AsyncSession, ctx: AuthContext, q: ExpenseQuery) -> 
     desc = q.sort.startswith("-")
     col = SORT_FIELDS.get(q.sort.lstrip("-"), Expense.expense_date)
     order = [col.desc() if desc else col.asc(), Expense.id.desc() if desc else Expense.id.asc()]
+    groups = None
+    if q.group_by:
+        # Rows are ordered by group first so each group stays together across pages.
+        payer = aliased(User)
+        base = base.outerjoin(payer, payer.id == Expense.paid_by_id)
+        group_order = _group_order(q, payer)
+        order = [*group_order, *order]
+        groups = await _group_totals(db, hid, q, payer, group_order)
     rows = (await db.scalars(base.order_by(*order).offset((q.page - 1) * q.page_size).limit(q.page_size))).unique()
     items = [to_out(e, ctx) for e in rows]
-    return {"items": items, "total": total, "page": q.page, "page_size": q.page_size,
-            "pages": max(1, math.ceil(total / q.page_size)),
-            "total_amount": f"{Decimal(total_amount or 0):.2f}"}
+    out = {"items": items, "total": total, "page": q.page, "page_size": q.page_size,
+           "pages": max(1, math.ceil(total / q.page_size)),
+           "total_amount": f"{Decimal(total_amount or 0):.2f}"}
+    if groups is not None:
+        out["group_by"], out["groups"] = q.group_by, groups
+    return out
+
+
+def _group_key(group_by: str):
+    """The value rows are grouped on: a date (day, Monday of the week, first of the month) or the payer's id."""
+    if group_by == "contributor":
+        return Expense.paid_by_id
+    if group_by == "date":
+        return Expense.expense_date
+    # Weeks start on Monday (ISO), like the weekly totals in the monthly view.
+    return cast(func.date_trunc(group_by, cast(Expense.expense_date, DateTime)), Date)
+
+
+def _group_order(q: ExpenseQuery, payer) -> list:
+    """Contributors A-Z; dates newest first, unless the list is sorted by date ascending."""
+    if q.group_by == "contributor":
+        return [func.lower(payer.full_name).asc().nulls_last(), Expense.paid_by_id.asc().nulls_last()]
+    key = _group_key(q.group_by)
+    return [key.asc() if q.sort == "expense_date" else key.desc()]
+
+
+async def _group_totals(db: AsyncSession, household_id: int, q: ExpenseQuery, payer, group_order: list) -> list[dict]:
+    key = _group_key(q.group_by).label("group_key")
+    cols = [key, func.count(Expense.id), func.coalesce(func.sum(Expense.amount), 0)]
+    if q.group_by == "contributor":
+        cols.append(payer.full_name)
+    stmt = _apply_filters(select(*cols), household_id, q).outerjoin(payer, payer.id == Expense.paid_by_id)
+    stmt = stmt.group_by(*([key, payer.full_name] if q.group_by == "contributor" else [key]))
+    if q.group_by == "contributor":
+        stmt = stmt.order_by(*group_order)
+    else:
+        stmt = stmt.order_by(key.asc() if q.sort == "expense_date" else key.desc())
+    groups = []
+    for row in (await db.execute(stmt)).all():
+        k, count, amount = row[0], row[1], Decimal(row[2] or 0)
+        if q.group_by == "contributor":
+            label = row[3] or "Unassigned"
+        else:
+            k = k.isoformat()
+            label = k
+        groups.append({"key": k, "label": label, "count": count, "amount": f"{amount:.2f}"})
+    return groups
 
 
 async def all_for_export(db: AsyncSession, household_id: int, q: ExpenseQuery) -> list[Expense]:

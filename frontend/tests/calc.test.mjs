@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { evaluate, isExpression } from "../js/calc.js";
-import { addMonths, signedPct, sumMoney, toNum } from "../js/ui.js";
+import { addMonths, groupKeyOf, signedPct, sumMoney, toNum, weekStart } from "../js/ui.js";
 
 test("calculator: plain numbers, sums and precedence", () => {
   assert.equal(evaluate("120"), 120);
@@ -35,4 +35,17 @@ test("money helpers add in paise without floating-point drift", () => {
   assert.equal(signedPct(12.345), "▲ +12.3%");
   assert.deepEqual(addMonths(2026, 12, 1), [2027, 1]);
   assert.deepEqual(addMonths(2026, 1, -1), [2025, 12]);
+});
+
+test("expense groups: ISO weeks start on Monday, months on the 1st", () => {
+  assert.equal(weekStart("2026-11-02"), "2026-11-02"); // Monday
+  assert.equal(weekStart("2026-11-08"), "2026-11-02"); // Sunday
+  assert.equal(weekStart("2026-12-01"), "2026-11-30"); // crosses a month
+  assert.equal(weekStart("2027-01-01"), "2026-12-28"); // crosses a year
+  const row = { expense_date: "2026-11-04", paid_by_id: 7 };
+  assert.equal(groupKeyOf(row, "date"), "2026-11-04");
+  assert.equal(groupKeyOf(row, "week"), "2026-11-02");
+  assert.equal(groupKeyOf(row, "month"), "2026-11-01");
+  assert.equal(groupKeyOf(row, "contributor"), "7");
+  assert.equal(groupKeyOf({ expense_date: "2026-11-04", paid_by_id: null }, "contributor"), "");
 });

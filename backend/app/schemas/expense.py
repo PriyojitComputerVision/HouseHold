@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -129,6 +130,8 @@ class ExpenseQuery(BaseModel):
                       pattern=r"^-?(expense_date|amount|description|created_at|category|payment_method)$")
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=50, ge=1, le=500)
+    # Rows come back ordered by group first, with per-group totals over every matching row (not just the page).
+    group_by: Literal["date", "week", "month", "contributor"] | None = None
 
 
 class BulkImportResult(BaseModel):
