@@ -108,7 +108,26 @@ export function groupKeyOf(row, by) {
   if (by === "contributor") return String(row.paid_by_id ?? "");
   if (by === "week") return weekStart(row.expense_date);
   if (by === "month") return `${row.expense_date.slice(0, 7)}-01`;
+  if (by === "year") return `${row.expense_date.slice(0, 4)}-01-01`;
   return row.expense_date;
+}
+export const GROUP_BY = [["contributor", "Person (paid by)"], ["date", "Date"], ["week", "Week"], ["month", "Month"], ["year", "Year"]];
+/** YYYY-MM-DD plus k days. */
+export function addDaysIso(iso, k) {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + k)).toISOString().slice(0, 10);
+}
+/** Human label for an expense group from GET /expenses?group_by=… (short: for chart axes). */
+export function groupLabel(by, key, name, short = false) {
+  const day = (iso) => (short ? fmtDate(iso).slice(0, 6) : fmtDate(iso));
+  if (by === "contributor") return short ? (name || "Unassigned") : `👤 ${name || "Unassigned"}`;
+  if (by === "year") return short ? key.slice(0, 4) : `📆 ${key.slice(0, 4)}`;
+  if (by === "month") {
+    const [y, m] = [+key.slice(0, 4), +key.slice(5, 7)];
+    return short ? `${MONTHS[m - 1].slice(0, 3)} ${y}` : `📅 ${monthName(y, m)}`;
+  }
+  if (by === "week") return short ? `${day(key)}–${day(addDaysIso(key, 6))}` : `🗓 Week ${day(key)} – ${day(addDaysIso(key, 6))}`;
+  return day(key);
 }
 export function addMonths(y, m, k) {
   const t = y * 12 + (m - 1) + k;

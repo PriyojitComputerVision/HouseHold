@@ -17,10 +17,11 @@ row that shows its name, how many entries it has and its total.
 
 | Choice | Groups | Header example |
 | --- | --- | --- |
+| Person (paid by) | The person in **Paid by**, A to Z | 👤 Papa |
 | Date (default) | One group per day | 04 Nov 2026 |
 | Week | Monday to Sunday | 🗓 Week 02 Nov 2026 – 08 Nov 2026 |
 | Month | Calendar months (most useful with **All dates**) | 📅 November 2026 |
-| Contributor (paid by) | The person in **Paid by**, A to Z | 👤 Papa |
+| Year | Calendar years (most useful with **All dates**) | 📆 2026 |
 | No grouping | One plain list | — |
 
 - **Totals are complete.** A group's count and total include every expense that matches the filters,
@@ -32,6 +33,19 @@ row that shows its name, how many entries it has and its total.
   the list is sorted by Date ascending. Sorting by Amount puts the largest spend first *within each
   group*. For one list ordered by amount, choose **No grouping**.
 - The choice is kept in the page address, so a bookmark or a refresh opens with the same grouping.
+
+## On the dashboard
+
+The home page has a **Spending grouped by** card with the same choices. It follows the dashboard's
+month and category boxes and shows a bar chart, with **Show as a table** for exact figures (entries,
+amount and share of the total).
+
+- **Person, Date, Week:** the chosen month.
+- **Month:** the 12 months up to and including the chosen month.
+- **Year:** every year up to the end of the chosen month.
+
+**See the entries** opens the Expenses page with the same grouping. The dashboard remembers your choice
+on this device. Its totals come from the same place as the Expenses page, so they always match.
 
 ## Adding up
 
@@ -54,7 +68,8 @@ breakdowns.
 
 ## For developers
 
-The page calls `GET /api/v1/expenses` with `group_by` set to `date`, `week`, `month` or `contributor`.
+The page calls `GET /api/v1/expenses` with `group_by` set to `contributor` (person), `date`, `week`, `month`
+or `year`.
 The response then also has `group_by` and `groups`: a list of `{key, label, count, amount}` in display
-order, with totals over every matching row. `key` is the day, the Monday of the week, or the first of the
-month (`YYYY-MM-DD`), or the payer's user ID. Without `group_by`, the response is unchanged.
+order, with totals over every matching row. `key` is the day, the Monday of the week, the 1st of the month
+or 1 January (`YYYY-MM-DD`), or the payer's user ID. Without `group_by`, the response is unchanged.

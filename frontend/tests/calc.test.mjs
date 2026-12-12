@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { evaluate, isExpression } from "../js/calc.js";
-import { addMonths, groupKeyOf, signedPct, sumMoney, toNum, weekStart } from "../js/ui.js";
+import { addDaysIso, addMonths, groupKeyOf, groupLabel, signedPct, sumMoney, toNum, weekStart } from "../js/ui.js";
 
 test("calculator: plain numbers, sums and precedence", () => {
   assert.equal(evaluate("120"), 120);
@@ -46,6 +46,20 @@ test("expense groups: ISO weeks start on Monday, months on the 1st", () => {
   assert.equal(groupKeyOf(row, "date"), "2026-11-04");
   assert.equal(groupKeyOf(row, "week"), "2026-11-02");
   assert.equal(groupKeyOf(row, "month"), "2026-11-01");
+  assert.equal(groupKeyOf(row, "year"), "2026-01-01");
   assert.equal(groupKeyOf(row, "contributor"), "7");
   assert.equal(groupKeyOf({ expense_date: "2026-11-04", paid_by_id: null }, "contributor"), "");
+});
+
+test("expense groups: labels for headers and chart axes", () => {
+  assert.equal(addDaysIso("2026-11-30", 6), "2026-12-06");
+  assert.equal(addDaysIso("2026-12-28", 6), "2027-01-03");
+  assert.equal(groupLabel("month", "2026-11-01"), "📅 November 2026");
+  assert.equal(groupLabel("month", "2026-11-01", null, true), "Nov 2026");
+  assert.equal(groupLabel("year", "2026-01-01"), "📆 2026");
+  assert.equal(groupLabel("year", "2026-01-01", null, true), "2026");
+  assert.equal(groupLabel("contributor", 7, "Papa"), "👤 Papa");
+  assert.equal(groupLabel("contributor", "", null, true), "Unassigned");
+  assert.match(groupLabel("week", "2026-11-30"), /^🗓 Week .+2026 – .+2026$/);
+  assert.ok(groupLabel("week", "2026-11-30", null, true).includes("–"));
 });

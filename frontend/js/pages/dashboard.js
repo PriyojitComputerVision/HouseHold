@@ -3,9 +3,16 @@ import { api, onBroadcast } from "../api.js";
 import { bars, doughnut, line } from "../charts.js";
 import { initShell, run } from "../shell.js";
 import { noticeCard } from "./notices.js";
-import { $, bar, clear, dialog, errorText, field, fmtDate, h, money, pct, select, signedPct, toast, toNum } from "../ui.js";
+import {
+  $, addMonths, bar, clear, dialog, errorText, field, fmtDate, GROUP_BY, groupLabel, h, money, pct, select, signedPct, toast, toNum,
+} from "../ui.js";
 
-let state = { year: null, month: null, category_id: "" };
+const GROUP_KEY = "dashboard.group_by";
+let state = { year: null, month: null, category_id: "", group_by: "week" };
+try {
+  const saved = localStorage.getItem(GROUP_KEY);
+  if (GROUP_BY.some(([v]) => v === saved)) state.group_by = saved;
+} catch { /* storage blocked: keep the default */ }
 let cats = [];
 
 function stat(label, value, sub, extra) {
@@ -36,6 +43,8 @@ async function load() {
       c.top_category ? `${money(c.top_category.amount)} · ${pct(c.top_category.pct)}` : "Nothing spent yet"),
     stat("Average per day", money(c.avg_daily), `This year so far: ${money(c.year_total, { whole: true })}`),
     stat(`Last month (${c.prev_month_label})`, money(c.prev_month_total), delta(c.mom_change_pct, "this month so far")));
+
+  loadGroups(d.period).catch((e) => clear($("#groupNote"), errorText(e)));
 
   const s = d.selection;
   clear($("#selection"), h("strong", null, d.period.label), ` · ${s.count} entries · Total ${money(s.total)}`,
@@ -78,6 +87,35 @@ async function load() {
       { label: "Spent", color: "#1f6feb", data: rows.map((x) => toNum(x.spent)) }],
       { indexAxis: rows.length > 4 ? "y" : "x" });
   }
+}
+
+// Spending grouped by person, date, week, month or year, for the chosen period and category. Uses the same
+// GET /expenses?group_by=… as the Expenses page, so the totals match it exactly. "Month" covers the 12 months
+// up to the chosen one (a single month would be one bar); "Year" covers every year up to it.
+async function loadGroups(period) {
+  const by = state.group_by;
+  let from = period.start;
+  if (by === "year") from = undefined;
+  else if (by === "month") {
+    const [y, m] = addMonths(+period.start.slice(0, 4), +period.start.slice(5, 7), -11);
+    from = `${y}-${String(m).padStart(2, "0")}-01`;
+  }
+  const res = await api.get("/expenses", { group_by: by, sort: "expense_date", date_from: from, date_to: period.end,
+    category_id: state.category_id || undefined, page_size: 1 });
+  const groups = res.groups || [];
+  const total = toNum(res.total_amount) || 0;
+  const range = by === "year" ? `Every year up to ${fmtDate(period.end)}`
+    : by === "month" ? `${fmtDate(from)} – ${fmtDate(period.end)}` : period.label;
+  const month = period.start.slice(0, 7);
+  clear($("#groupNote"), `${range} · ${res.total} entries · Total ${money(res.total_amount)} · `,
+    h("a", { href: by === "month" || by === "year" ? `/expenses.html?all=1&group=${by}` : `/expenses.html?month=${month}&group=${by}` }, "See the entries"));
+  $("#groupEmpty").hidden = groups.length > 0;
+  $("#groupChart").closest(".chart-box").hidden = groups.length === 0;
+  bars($("#groupChart"), groups.map((g) => groupLabel(by, g.key, g.label, true)),
+    [{ label: "Spent", data: groups.map((g) => toNum(g.amount)) }], { indexAxis: by === "contributor" ? "y" : "x" });
+  clear($("#groupTable"), groups.map((g) => h("tr", null,
+    h("td", null, groupLabel(by, g.key, g.label)), h("td", { class: "num" }, `${g.count}`),
+    h("td", { class: "num" }, money(g.amount)), h("td", { class: "num muted" }, total ? pct((toNum(g.amount) / total) * 100) : "—"))));
 }
 
 async function loadNotices() {
@@ -237,6 +275,12 @@ async function main() {
     load();
   });
   catSel.addEventListener("change", () => { state.category_id = catSel.value; load(); });
+  const groupSel = select("group_by", GROUP_BY, state.group_by, { id: "g", style: "max-width:16rem" });
+  groupSel.addEventListener("change", () => {
+    state.group_by = groupSel.value;
+    try { localStorage.setItem(GROUP_KEY, state.group_by); } catch { /* not saved; fine */ }
+    load();
+  });
 
   const chart = (id, title, cls = "") => h("div", { class: "card", id: id + "Card" }, h("h2", null, title),
     h("div", { class: `chart-box ${cls}` }, h("canvas", { id, role: "img", "aria-label": title })));
@@ -254,6 +298,16 @@ async function main() {
       h("p", { id: "selection", class: "muted", style: { margin: ".6rem 0 0" } })),
     h("div", { id: "noData", class: "alert info", hidden: true }, "No expenses for this selection yet. ",
       h("a", { href: "/add-expense.html" }, "Add your first expense")),
+    h("div", { class: "card", id: "groupCard" },
+      h("div", { class: "card-head" }, h("h2", null, "Spending grouped by"),
+        h("label", { class: "sr-only", for: "g" }, "Group by"), groupSel),
+      h("p", { id: "groupNote", class: "muted" }),
+      h("p", { id: "groupEmpty", class: "muted", hidden: true }, "Nothing spent in this period."),
+      h("div", { class: "chart-box" }, h("canvas", { id: "groupChart", role: "img", "aria-label": "Spending by group" })),
+      h("details", null, h("summary", { style: { cursor: "pointer", fontWeight: 600 } }, "Show as a table"),
+        h("div", { class: "table-wrap" }, h("table", null,
+          h("thead", null, h("tr", null, h("th", null, "Group"), h("th", { class: "num" }, "Entries"), h("th", { class: "num" }, "Spent"), h("th", { class: "num" }, "Share"))),
+          h("tbody", { id: "groupTable" }))))),
     h("div", { class: "grid cols-2" },
       h("div", { class: "card" }, h("h2", null, "Where the money went"), h("div", { class: "chart-box" }, h("canvas", { id: "catChart", role: "img", "aria-label": "Spending by category" })),
         h("ul", { id: "catList", class: "muted" })),
