@@ -96,6 +96,20 @@ export function ago(iso) {
 }
 export const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 export function monthName(y, m) { return `${MONTHS[m - 1]} ${y}`; }
+/** Monday of the ISO week containing a YYYY-MM-DD date (same rule as the server's weekly groups). */
+export function weekStart(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d));
+  t.setUTCDate(t.getUTCDate() - ((t.getUTCDay() + 6) % 7));
+  return t.toISOString().slice(0, 10);
+}
+/** The key an expense row falls under for a given group_by, matching the server's group "key". */
+export function groupKeyOf(row, by) {
+  if (by === "contributor") return String(row.paid_by_id ?? "");
+  if (by === "week") return weekStart(row.expense_date);
+  if (by === "month") return `${row.expense_date.slice(0, 7)}-01`;
+  return row.expense_date;
+}
 export function addMonths(y, m, k) {
   const t = y * 12 + (m - 1) + k;
   return [Math.floor(t / 12), (t % 12) + 1];

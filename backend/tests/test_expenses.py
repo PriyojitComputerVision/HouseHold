@@ -263,3 +263,49 @@ def test_bank_transfer_method_and_report_file_name(client):
     p = admin.get("/api/v1/reports", params={"type": "monthly", "format": "pdf", "scope": "household"})
     name = p.headers["content-disposition"].split("''", 1)[1]
     assert re.fullmatch(r"[a-z0-9-]+_[A-Z][a-z]+_\d{2}-\d{2}-\d{4}_\d{2}-\d{2}(AM|PM)_IST\.pdf", name), name
+
+
+def test_group_by_date_week_month_and_contributor(client):
+    admin = client.super_admin()
+    papa = client.make_user(admin, "papa")
+    papa_id = papa.get("/api/v1/auth/me").json()["id"]
+    cat = _cat(admin)
+    # Mon 2 Nov, Wed 4 Nov (same week), Sun 8 Nov (same week), Mon 9 Nov (next week), 1 Dec (next month).
+    entries = [("2026-11-02", "100.00", None), ("2026-11-04", "20.50", papa_id), ("2026-11-08", "5.00", None),
+               ("2026-11-09", "7.25", papa_id), ("2026-12-01", "1.00", None), ("2026-11-04", "3.00", None)]
+    for i, (d, amount, payer) in enumerate(entries):
+        body = {"description": f"Item {i}", "amount": amount, "expense_date": d, "category_id": cat}
+        if payer:
+            body["paid_by_id"] = payer
+        assert admin.post("/api/v1/expenses", json=body).status_code == 201
+
+    def grouped(group_by, **extra):
+        r = admin.get("/api/v1/expenses", params={"group_by": group_by, "page_size": 2, **extra})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    month = grouped("month")
+    assert [(g["key"], g["count"], g["amount"]) for g in month["groups"]] == [
+        ("2026-12-01", 1, "1.00"), ("2026-11-01", 5, "135.75")]
+    week = grouped("week", sort="expense_date")
+    assert [(g["key"], g["count"], g["amount"]) for g in week["groups"]] == [
+        ("2026-11-02", 4, "128.50"), ("2026-11-09", 1, "7.25"), ("2026-11-30", 1, "1.00")]
+    day = grouped("date", sort="-amount")
+    assert [(g["key"], g["amount"]) for g in day["groups"]][:2] == [("2026-12-01", "1.00"), ("2026-11-09", "7.25")]
+    # Rows follow the group order, sorted inside each group; totals cover every page, not just this one.
+    assert [i["expense_date"] for i in day["items"]] == ["2026-12-01", "2026-11-09"]
+    page2 = grouped("date", sort="-amount", page=2)["items"]
+    assert [(i["expense_date"], i["amount"]) for i in page2] == [("2026-11-08", "5.00"), ("2026-11-04", "20.50")]
+
+    people = grouped("contributor", page_size=10)
+    admin_id = admin.get("/api/v1/auth/me").json()["id"]
+    by_key = {g["key"]: (g["count"], g["amount"]) for g in people["groups"]}
+    assert by_key == {papa_id: (2, "27.75"), admin_id: (4, "109.00")}
+    names = [g["label"] for g in people["groups"]]
+    assert "Papa User" in names and names == sorted(names, key=str.lower)
+    # Every row of a contributor comes together, in the same order as the groups.
+    order = [g["key"] for g in people["groups"]]
+    assert [i["paid_by_id"] for i in people["items"]] == sorted((i["paid_by_id"] for i in people["items"]), key=order.index)
+
+    assert "groups" not in admin.get("/api/v1/expenses").json()
+    assert admin.get("/api/v1/expenses", params={"group_by": "category; drop table"}).status_code == 422
