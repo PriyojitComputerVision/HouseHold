@@ -84,7 +84,8 @@ function groupRow(key, shown) {
   const count = g ? g.count : shown;
   const more = count > shown ? ` · ${shown} on this page` : "";
   return h("tr", { class: "day-total group-head" }, h("td", { "data-label": "" }),
-    h("td", { colspan: "4", "data-label": "" }, groupLabel(st.group_by, key, g?.label), h("span", { class: "muted" }, ` · ${count} ${count === 1 ? "entry" : "entries"}${more}`)),
+    h("td", { colspan: "4", "data-label": "" }, h("span", null, groupLabel(st.group_by, key, g?.label),
+      h("span", { class: "muted" }, ` · ${count} ${count === 1 ? "entry" : "entries"}${more}`))),
     h("td", { class: "num", "data-label": "Group total" }, money(g ? g.amount : sumMoney(rows.filter((r) => groupKeyOf(r, st.group_by) === key).map((r) => r.amount)))),
     h("td", { colspan: "3", class: "hide-sm" }));
 }
@@ -225,7 +226,7 @@ async function main() {
   const amt = debounce(() => { st.min_amount = minA.value; st.max_amount = maxA.value; st.page = 1; load(); }, 400);
   minA.addEventListener("input", amt); maxA.addEventListener("input", amt);
   const canHousehold = me.is_admin;
-  const groupSel = select("group_by", GROUP_BY, st.group_by, { id: "groupBy" });
+  const groupSel = select("group_by", GROUP_BY, st.group_by, { id: "groupBy", style: { width: "auto", minWidth: "12rem", maxWidth: "100%" } });
   groupSel.addEventListener("change", () => { st.group_by = groupSel.value; st.page = 1; load(); });
 
   clear($("main"),
